@@ -1,0 +1,7 @@
+# Build-only dependencies for the frozen Linux/Windows bundles.
+# Keep these pinned so release artifacts are reproducible.
+-r requirements.txt
+
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+pillow==13.0.0

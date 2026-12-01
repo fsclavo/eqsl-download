@@ -43,6 +43,30 @@ def test_ci_package_builds_deb():
     assert "dpkg-deb --info" in runs
 
 
+def test_release_gate_runs_gui_smoke_test():
+    data = _load("release.yml")
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["test"]["steps"])
+    assert "tests/test_gui_smoke.py" in runs
+    assert "xvfb-run" in runs
+
+
+def test_build_dependencies_are_pinned():
+    root = WORKFLOWS.parents[1]
+    text = (root / "requirements-build.txt").read_text(encoding="utf-8")
+    assert "pyinstaller==" in text
+    assert "pyinstaller-hooks-contrib==" in text
+    assert "pillow==" in text
+
+
+def test_appimagetool_download_is_pinned():
+    root = WORKFLOWS.parents[1]
+    text = (root / "packaging" / "linux" / "build_appimage.sh").read_text(encoding="utf-8")
+    assert "APPIMAGETOOL_SHA256" in text
+    assert "releases/download/${APPIMAGETOOL_VERSION}" in text
+    assert "releases/download/continuous" not in text
+    assert "command -v appimagetool" not in text
+
+
 def test_ci_triggers_on_push_and_pr():
     data = _load("ci.yml")
     # PyYAML (YAML 1.1) parses the bare key ``on`` as boolean True.

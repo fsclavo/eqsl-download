@@ -186,6 +186,7 @@ eqsl_core.py            # shared logic (no UI): ADIF, validation, HTTP, scan
 eqsl_download.py        # CLI front-end
 eqsl_gui.py             # Tkinter GUI front-end (eQSL Card Downloader)
 VERSION                 # single source of truth for the version
+requirements-build.txt  # pinned PyInstaller/Pillow versions for frozen builds
 assets/                 # generated app icons (PNG + ICO)
 packaging/
   make_icons.py         # regenerates assets/
@@ -238,11 +239,15 @@ All builds are wired for CI (`.github/workflows/release.yml`):
   Inno Setup compiles `packaging/windows/installer.iss` (`iscc`). The installer
   lands in `Releases/`.
 
-Both Linux builds share `packaging/linux/build_bundle.sh`. The local build
-needs Python 3.12+, `venv`, Tkinter, `dpkg-deb` and network access (PyInstaller,
-Pillow and `appimagetool` are downloaded into a throwaway build environment).
-The `.deb` is built on Ubuntu 22.04 and requires `libc6 >= 2.35`
-(Ubuntu 22.04+/Debian 12+); use the AppImage on older systems.
+Both Linux builds share `packaging/linux/build_bundle.sh`. Build dependencies
+are pinned in `requirements-build.txt`, and `appimagetool` is pinned to 1.9.1
+and verified against its SHA256 before use. The local build needs Python 3.12+,
+`venv`, Tkinter, `dpkg-deb` and network access (dependencies are downloaded into
+a throwaway build environment). The `.deb` is built on Ubuntu 22.04 and requires
+`libc6 >= 2.35` (Ubuntu 22.04+/Debian 12+); use the AppImage on older systems.
+
+The release test gate runs lint, formatting, non-GUI tests and the GUI smoke
+test under `xvfb` before publishing.
 
 To publish a release, bump `VERSION`, tag and push:
 
