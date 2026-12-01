@@ -9,6 +9,8 @@
 #
 # Usage:  packaging/linux/build_appimage.sh
 # Env:    APPIMAGETOOL=/path/to/appimagetool   (optional override)
+#         APPIMAGETOOL_VERSION=1.9.1           (optional override)
+#         APPIMAGETOOL_SHA256=<sha256>         (optional override)
 #         ARCH=x86_64                          (optional, default x86_64)
 
 set -euo pipefail
@@ -21,6 +23,8 @@ APP="eqsl-card-downloader"
 DESKTOP_ID="io.github.fsclavo.EQSL-Card-Downloader"
 ARCH="${ARCH:-x86_64}"
 VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || echo 0.0.0)"
+APPIMAGETOOL_VERSION="${APPIMAGETOOL_VERSION:-1.9.1}"
+APPIMAGETOOL_SHA256="${APPIMAGETOOL_SHA256:-ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0}"
 
 BUILD="$ROOT/build/appimage"
 DIST="$ROOT/dist"
@@ -57,15 +61,14 @@ if [ -f "$METAINFO_TEMPLATE" ]; then
 fi
 
 # --- appimagetool ---
+# Only an explicit APPIMAGETOOL override bypasses the pinned download.
 TOOL="${APPIMAGETOOL:-}"
-if [ -z "$TOOL" ] && command -v appimagetool >/dev/null 2>&1; then
-  TOOL="appimagetool"
-fi
 if [ -z "$TOOL" ]; then
-  echo ">> appimagetool not found; downloading"
+  echo ">> appimagetool not found; downloading $APPIMAGETOOL_VERSION"
   TOOL="$BUILD/appimagetool"
   curl -fsSL -o "$TOOL" \
-    "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+    "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+  echo "${APPIMAGETOOL_SHA256}  ${TOOL}" | sha256sum -c -
   chmod +x "$TOOL"
 fi
 
