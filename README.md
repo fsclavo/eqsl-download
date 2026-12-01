@@ -204,7 +204,7 @@ context (required for frozen builds and safe when the GUI forks from a thread).
 ## Testing
 
 QA runs on every push/PR via `.github/workflows/ci.yml` (lint + tests on Python
-3.12–3.14 + a GUI smoke test under `xvfb` + an AppImage build check). Locally:
+3.12–3.14 + a GUI smoke test under `xvfb` + AppImage/.deb build checks). Locally:
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
