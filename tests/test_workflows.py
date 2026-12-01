@@ -28,6 +28,21 @@ def test_ci_has_expected_jobs():
     assert {"lint", "test", "gui", "package"}.issubset(set(data["jobs"]))
 
 
+def test_release_builds_and_publishes_deb():
+    data = _load("release.yml")
+    linux_runs = "\n".join(step.get("run", "") for step in data["jobs"]["linux"]["steps"])
+    release_runs = "\n".join(step.get("run", "") for step in data["jobs"]["release"]["steps"])
+    assert "build_deb.sh" in linux_runs
+    assert "*.deb" in release_runs
+
+
+def test_ci_package_builds_deb():
+    data = _load("ci.yml")
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["package"]["steps"])
+    assert "build_deb.sh" in runs
+    assert "dpkg-deb --info" in runs
+
+
 def test_ci_triggers_on_push_and_pr():
     data = _load("ci.yml")
     # PyYAML (YAML 1.1) parses the bare key ``on`` as boolean True.

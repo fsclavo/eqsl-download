@@ -10,13 +10,15 @@ for a QSO date range, using the official **DownloadInBox** and **GeteQSL**
 endpoints. It skips valid local files, re-downloads corrupt ones, and
 rate-limits GeteQSL to stay under the site's ~6 requests/minute limit.
 
-It ships in three shapes, all backed by the same core:
+It ships in several shapes, all backed by the same core:
 
 | Entry point | Description |
 |-------------|-------------|
 | `eqsl_download.py` | Command-line tool |
 | `eqsl_gui.py` | Tkinter desktop app (**eQSL Card Downloader**) |
-| `Releases/*.AppImage` / `*_Setup.exe` | Prebuilt graphical releases |
+| `Releases/*.AppImage` | Prebuilt Linux AppImage |
+| `Releases/*.deb` | Prebuilt Debian/Ubuntu package |
+| `Releases/*_Setup.exe` | Prebuilt Windows installer |
 
 ## Requirements
 
@@ -55,6 +57,12 @@ eqsl-card-downloader --validate-only --dest ~/tarjetas
 
 The Windows installer is GUI-only: the executable is built without a console,
 so it cannot behave as a terminal CLI.
+
+On Debian/Ubuntu the release `.deb` can be installed with:
+
+```bash
+sudo apt install ./Releases/eqsl-card-downloader_*.deb
+```
 
 ## Command line
 
@@ -181,7 +189,7 @@ VERSION                 # single source of truth for the version
 assets/                 # generated app icons (PNG + ICO)
 packaging/
   make_icons.py         # regenerates assets/
-  linux/                # AppRun, .desktop, build_appimage.sh
+  linux/                # AppRun, .desktop, build_bundle/build_appimage/build_deb
   windows/              # eqsl_win.spec (PyInstaller), installer.iss (Inno Setup)
 tests/                  # pytest suite (unit + HTTP mocks + GUI smoke)
 .github/workflows/      # ci.yml (lint/tests) and release.yml (tag -> artifacts)
@@ -196,7 +204,7 @@ context (required for frozen builds and safe when the GUI forks from a thread).
 ## Testing
 
 QA runs on every push/PR via `.github/workflows/ci.yml` (lint + tests on Python
-3.12–3.14 + a GUI smoke test under `xvfb` + an AppImage build check). Locally:
+3.12–3.14 + a GUI smoke test under `xvfb` + AppImage/.deb build checks). Locally:
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
@@ -218,18 +226,23 @@ preferences. CI enforces **≥90% on `eqsl_core`** and **≥80% on `eqsl_downloa
 
 ## Building releases
 
-Both builds are wired for CI (`.github/workflows/release.yml`):
+All builds are wired for CI (`.github/workflows/release.yml`):
 
 - **Linux AppImage** — `packaging/linux/build_appimage.sh` (works locally too).
   It builds a throwaway virtualenv, runs PyInstaller, assembles an AppDir and
   calls `appimagetool`; the result lands in `Releases/`.
+- **Debian package** — `packaging/linux/build_deb.sh` wraps the same PyInstaller
+  bundle in a `.deb`. Use `--reuse-bundle` after an AppImage build to avoid
+  rebuilding; the result lands in `Releases/`.
 - **Windows installer** — `pyinstaller packaging/windows/eqsl_win.spec`, then
   Inno Setup compiles `packaging/windows/installer.iss` (`iscc`). The installer
   lands in `Releases/`.
 
-The local Linux build needs Python 3.12+, `venv`, Tkinter and network access
-(PyInstaller, Pillow and `appimagetool` are downloaded into a throwaway build
-environment).
+Both Linux builds share `packaging/linux/build_bundle.sh`. The local build
+needs Python 3.12+, `venv`, Tkinter, `dpkg-deb` and network access (PyInstaller,
+Pillow and `appimagetool` are downloaded into a throwaway build environment).
+The `.deb` is built on Ubuntu 22.04 and requires `libc6 >= 2.35`
+(Ubuntu 22.04+/Debian 12+); use the AppImage on older systems.
 
 To publish a release, bump `VERSION`, tag and push:
 
@@ -244,18 +257,25 @@ git push origin main --tags
 
 The tag is the version that the release workflow writes into the built
 artifacts; the `VERSION` file is what `--version` reports when running from
-source. The workflow builds the AppImage and the Windows `Setup.exe`, then
-attaches both to the GitHub Release together with a `SHA256SUMS` file. To
-verify a download:
+source. The workflow builds the AppImage, the `.deb` and the Windows
+`Setup.exe`, then attaches all of them to the GitHub Release together with a
+`SHA256SUMS` file. To verify a download:
 
 ```bash
 sha256sum -c SHA256SUMS
 ```
 
-Local Linux build:
+Local Linux builds:
 
 ```bash
 bash packaging/linux/build_appimage.sh
+bash packaging/linux/build_deb.sh --reuse-bundle
+```
+
+Or, for a `.deb` only:
+
+```bash
+bash packaging/linux/build_deb.sh
 ```
 
 > AppImages need FUSE (`libfuse2`) on modern distros, or run with

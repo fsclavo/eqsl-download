@@ -43,6 +43,16 @@ jobs:
           path: Releases/*.AppImage
           if-no-files-found: error
 
+      - name: Build .deb
+        run: bash packaging/linux/build_deb.sh --reuse-bundle
+
+      - name: Upload .deb
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-deb
+          path: Releases/*.deb
+          if-no-files-found: error
+
   windows:
     name: Build installer (Windows)
     runs-on: windows-latest
@@ -127,7 +137,7 @@ jobs:
       - name: Collect artifacts and generate checksums
         run: |
           mkdir -p upload
-          find artifacts -type f \( -name '*.AppImage' -o -name '*.exe' \) -exec cp {} upload/ \;
+          find artifacts -type f \( -name '*.AppImage' -o -name '*.exe' -o -name '*.deb' \) -exec cp {} upload/ \;
           python3 packaging/make_checksums.py upload
 
       - name: Show collected artifacts

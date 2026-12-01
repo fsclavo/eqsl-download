@@ -109,3 +109,23 @@ jobs:
           name: appimage-ci
           path: Releases/*.AppImage
           if-no-files-found: error
+      - name: Build .deb
+        run: bash packaging/linux/build_deb.sh --reuse-bundle
+      - name: Inspect .deb
+        run: |
+          dpkg-deb --info Releases/*.deb
+          dpkg-deb --contents Releases/*.deb > /dev/null
+      - name: Smoke-test .deb payload
+        run: |
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
+          dpkg-deb -x Releases/*.deb "$tmpdir"
+          "$tmpdir/usr/lib/eqsl-card-downloader/eqsl-card-downloader" --version
+          test -x "$tmpdir/usr/bin/eqsl-card-downloader"
+          test -f "$tmpdir/usr/share/applications/io.github.fsclavo.EQSL-Card-Downloader.desktop"
+      - name: Upload .deb
+        uses: actions/upload-artifact@v7
+        with:
+          name: deb-ci
+          path: Releases/*.deb
+          if-no-files-found: error
