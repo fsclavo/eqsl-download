@@ -123,7 +123,6 @@ def test_jpeg_non_sos_segment_is_skipped():
     assert _is_valid_jpeg_bytes(data) is False
 
 
-
 def test_image_extension_mapping():
     assert image_extension("jpeg") == ".jpg"
     assert image_extension("png") == ".png"

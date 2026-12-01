@@ -67,6 +67,11 @@ def _run_cli(*argv):
     )
 
 
+def _run_main(monkeypatch, *argv):
+    monkeypatch.setattr(sys, "argv", ["eqsl_download.py", *argv])
+    return eqsl_download.main()
+
+
 def test_validate_only_subprocess_reports_corrupt(tmp_path, jpeg_bytes):
     (tmp_path / "good-20240101_0000-X-20m-FT8.jpg").write_bytes(jpeg_bytes)
     (tmp_path / "bad-20240102_0000-Y-20m-FT8.jpg").write_bytes(b"broken")
@@ -93,29 +98,90 @@ def test_version_subprocess():
 
 def test_validate_only_writes_log_file(tmp_path):
     logfile = tmp_path / "validate.log"
-    proc = _run_cli(
-        "--validate-only", "--dest", str(tmp_path), "--log-file", str(logfile)
-    )
+    proc = _run_cli("--validate-only", "--dest", str(tmp_path), "--log-file", str(logfile))
     assert proc.returncode == 0
     assert logfile.exists()
     assert "validate-only" in logfile.read_text(encoding="utf-8")
     assert "validate-only" in proc.stdout
 
 
+def test_validate_only_in_process_reports_corrupt_and_mismatch(monkeypatch, tmp_path, jpeg_bytes):
+    (tmp_path / "good-20240101_0000-X-20m-FT8.jpg").write_bytes(jpeg_bytes)
+    (tmp_path / "bad-20240102_0000-Y-20m-FT8.jpg").write_bytes(b"broken")
+    (tmp_path / "mismatch-20240103_0000-Z-20m-FT8.png").write_bytes(jpeg_bytes)
+
+    assert _run_main(monkeypatch, "--validate-only", "--dest", str(tmp_path)) == 1
+
+
+def test_validate_only_in_process_empty(monkeypatch, tmp_path):
+    assert _run_main(monkeypatch, "--validate-only", "--dest", str(tmp_path)) == 0
+
+
+def test_validate_only_in_process_missing_destination(monkeypatch, tmp_path):
+    missing = tmp_path / "missing"
+    assert _run_main(monkeypatch, "--validate-only", "--dest", str(missing)) == 1
+
+
+def test_normalize_extensions_in_process(monkeypatch, tmp_path, png_bytes):
+    (tmp_path / "LU1-20240101_0000-X-20m-FT8.jpg").write_bytes(png_bytes)
+    assert _run_main(monkeypatch, "--normalize-extensions", "--dest", str(tmp_path)) == 0
+    assert (tmp_path / "LU1-20240101_0000-X-20m-FT8.png").exists()
+
+
+def test_normalize_missing_destination_in_process(monkeypatch, tmp_path):
+    missing = tmp_path / "missing"
+    assert _run_main(monkeypatch, "--normalize-extensions", "--dest", str(missing)) == 1
+
+
 def _patch_download_run(monkeypatch, tmp_path, adif_text, *extra_argv):
     monkeypatch.setattr(
-        sys, "argv",
+        sys,
+        "argv",
         [
-            "eqsl_download.py", "--year", "2024", "--dest", str(tmp_path),
-            "--delay", "0", *extra_argv,
+            "eqsl_download.py",
+            "--year",
+            "2024",
+            "--dest",
+            str(tmp_path),
+            "--delay",
+            "0",
+            *extra_argv,
         ],
     )
-    monkeypatch.setattr(
-        eqsl_download, "resolve_credentials", lambda args: ("LU1ABC", "pw", "")
-    )
-    monkeypatch.setattr(
-        eqsl_download, "fetch_inbox_adif", lambda *a, **k: adif_text
-    )
+    monkeypatch.setattr(eqsl_download, "resolve_credentials", lambda args: ("LU1ABC", "pw", ""))
+    monkeypatch.setattr(eqsl_download, "fetch_inbox_adif", lambda *a, **k: adif_text)
+
+
+def test_main_reports_fetch_error(monkeypatch, tmp_path, sample_adif):
+    _patch_download_run(monkeypatch, tmp_path, sample_adif)
+
+    def boom(*args, **kwargs):
+        raise eqsl_download.EQSLError("server said no")
+
+    monkeypatch.setattr(eqsl_download, "fetch_inbox_adif", boom)
+    assert eqsl_download.main() == 1
+
+
+def test_main_handles_empty_adif(monkeypatch, tmp_path):
+    _patch_download_run(monkeypatch, tmp_path, "<EOH>\n")
+    assert eqsl_download.main() == 0
+
+
+def test_main_reports_destination_creation_error(monkeypatch, tmp_path, sample_adif):
+    _patch_download_run(monkeypatch, tmp_path / "new", sample_adif)
+
+    def boom(*args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(Path, "mkdir", boom)
+    assert eqsl_download.main() == 1
+
+
+def test_main_reports_unusable_log_file(monkeypatch, tmp_path, sample_adif):
+    log_path = tmp_path / "logdir"
+    log_path.mkdir()
+    _patch_download_run(monkeypatch, tmp_path, sample_adif, "--log-file", str(log_path))
+    assert eqsl_download.main() == 1
 
 
 def test_dry_run_does_not_download(monkeypatch, tmp_path, sample_adif):
@@ -142,11 +208,59 @@ def test_failed_downloads_are_exported(monkeypatch, tmp_path, sample_adif):
     assert "LU1ABC-20240315_1423-W1AW-20m-FT8" in text
 
 
+def test_download_creates_missing_destination(monkeypatch, tmp_path, sample_adif):
+    dest = tmp_path / "nested" / "cards"
+    _patch_download_run(monkeypatch, dest, sample_adif)
+
+    def fake_download(session, u, p, qso, dest_dir, base, log=None, **kwargs):
+        assert dest_dir.is_dir()
+        (dest_dir / (base + ".jpg")).write_bytes(b"ok")
+        return True, "ok"
+
+    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    assert eqsl_download.main() == 0
+    assert dest.is_dir()
+
+
+def test_download_oserror_is_recorded_not_fatal(monkeypatch, tmp_path, sample_adif):
+    _patch_download_run(monkeypatch, tmp_path, sample_adif)
+
+    def fake_download(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    assert eqsl_download.main() == 1
+    assert list(tmp_path.glob("eqsl_failed_*.txt"))
+
+
+def test_validate_only_missing_destination_fails(tmp_path):
+    missing = tmp_path / "does-not-exist"
+    proc = _run_cli("--validate-only", "--dest", str(missing))
+    assert proc.returncode == 1
+    assert "does not exist" in proc.stderr
+
+
+def test_normalize_missing_destination_fails(tmp_path):
+    missing = tmp_path / "does-not-exist"
+    proc = _run_cli("--normalize-extensions", "--dest", str(missing))
+    assert proc.returncode == 1
+    assert "does not exist" in proc.stderr
+
 
 def test_new_cli_flags(monkeypatch):
     args = _parse(
-        monkeypatch, "--year", "2024", "--callsign", "LU1ABC", "--qth", "Home",
-        "--password-stdin", "--retries", "3", "--delay", "0",
+        monkeypatch,
+        "--year",
+        "2024",
+        "--callsign",
+        "LU1ABC",
+        "--qth",
+        "Home",
+        "--password-stdin",
+        "--retries",
+        "3",
+        "--delay",
+        "0",
     )
     assert args.callsign == "LU1ABC"
     assert args.qth == "Home"
@@ -209,6 +323,35 @@ def test_resolve_credentials_interactive_uses_flags(monkeypatch):
     assert eqsl_download.resolve_credentials(args) == ("LU1ABC", "pw", "Home")
 
 
+def test_resolve_credentials_rejects_empty_stdin_password(monkeypatch):
+    import io
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    args = SimpleNamespace(password_stdin=True, callsign="LU1ABC", qth=None)
+    with pytest.raises(SystemExit):
+        eqsl_download.resolve_credentials(args)
+
+
+def test_resolve_credentials_rejects_empty_interactive_callsign(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    args = SimpleNamespace(password_stdin=False, callsign=None, qth=None)
+    with pytest.raises(SystemExit):
+        eqsl_download.resolve_credentials(args)
+
+
+def test_resolve_credentials_rejects_empty_interactive_password(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("builtins.input", lambda *a: "LU1ABC")
+    monkeypatch.setattr(eqsl_download.getpass, "getpass", lambda *a: "")
+    args = SimpleNamespace(password_stdin=False, callsign=None, qth=None)
+    with pytest.raises(SystemExit):
+        eqsl_download.resolve_credentials(args)
+
+
 def test_force_and_only_missing_are_exclusive(monkeypatch):
     with pytest.raises(SystemExit):
         _parse(monkeypatch, "--year", "2024", "--force", "--only-missing")
@@ -252,7 +395,7 @@ def test_only_missing_skips_valid(monkeypatch, tmp_path, sample_adif, jpeg_bytes
 
 def test_only_missing_does_not_redownload_corrupt(monkeypatch, tmp_path, sample_adif, jpeg_bytes):
     (tmp_path / _NAME_A).write_bytes(jpeg_bytes)  # valid
-    (tmp_path / _NAME_B).write_bytes(b"broken")   # corrupt -> left untouched
+    (tmp_path / _NAME_B).write_bytes(b"broken")  # corrupt -> left untouched
     _patch_download_run(monkeypatch, tmp_path, sample_adif, "--only-missing")
     calls = []
 

@@ -13,6 +13,7 @@ import os
 import re
 import struct
 import sys
+import time
 import zlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -57,11 +58,11 @@ ADIF_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 IMG_SRC_RE = re.compile(
-    r'<img[^>]+src=["\']([^"\']*CFFileServlet/_cf_image/[^"\']+)["\']',
+    r"""<img[^>]+src\s*=\s*["']?([^"'\s>]*CFFileServlet/_cf_image/[^"'\s>]+)["']?""",
     re.IGNORECASE,
 )
 HREF_ADI_RE = re.compile(
-    r'href=["\']([^"\']+\.(?:adi|txt))["\']',
+    r"""href\s*=\s*["']?([^"'\s>]+\.(?:adi|txt)(?:\?[^"'\s>]*)?)["']?""",
     re.IGNORECASE,
 )
 # MYCALL-YYYYMMDD_HHMM-THEIRCALL-band-MODE.<jpg|png>
@@ -83,17 +84,22 @@ AUTH_ERROR_RE = re.compile(
     r"|login\s+(failed|error|invalid)"
     r"|not\s+(a\s+)?valid\s+(user\s*name|username|password|login)"
     r"|must\s+(be\s+)?log(?:ged)?\s*in"
-    r"|sorry[, ]",
+    r"|no\s+match\s+on\s+.*(?:eqsl[_ ]?user|eqsl[_ ]?pswd|username|password)"
+    r"|(?:e?qsl)[_ ]?(?:user(?:name)?|pswd|password)",
     re.IGNORECASE,
 )
 
 # Phrases that indicate the range simply has no matching QSOs.
 NO_QSO_RE = re.compile(
-    r"no\s+(?:matching\s+)?(?:qso|qsos|records?|matches|log\s*entries)"
+    r"no\s+(?:matching\s+|new\s+|incoming\s+)?"
+    r"(?:qso|qsos|records?|matches|log\s*entries|eqsls?|(?:qsl\s+)?cards?|confirmations?)"
     r"|nothing\s+(?:was\s+)?found"
     r"|no\s+(?:data|results?)\s+(?:found|available)",
     re.IGNORECASE,
 )
+
+# Query parameters that must never be echoed back in errors or logs.
+_SECRET_QUERY_RE = re.compile(r"(?i)\b(password|pswd|username|user|qthnickname)=([^&\s)\]>]+)")
 
 _SCRIPT_STYLE_RE = re.compile(r"(?is)<(script|style)[^>]*>.*?</\1>")
 _TAG_RE = re.compile(r"(?s)<[^>]+>")
@@ -122,6 +128,17 @@ def _visible_text(markup: str) -> str:
 def _log(log: Optional[LogFn], message: str) -> None:
     if log is not None:
         log(message)
+
+
+def sanitize_error(message: str) -> str:
+    """Redact credential-like query values from errors before display/logging."""
+    return _SECRET_QUERY_RE.sub(lambda match: f"{match.group(1)}=***", message)
+
+
+def _resolve_adif_url(page_url: str, link: str) -> str:
+    """Resolve eQSL's ADIF link, normalising HTML entities and backslashes."""
+    link = unescape(link).strip().replace("\\", "/")
+    return urljoin(page_url, link)
 
 
 def get_version() -> str:
@@ -458,9 +475,7 @@ def list_local_images(
     d_to: Optional[date] = None,
 ) -> list[Path]:
     """List supported image files; optional filter by QSO date in the name."""
-    files = sorted(
-        path for ext in IMAGE_EXTENSIONS for path in dest_dir.glob("*" + ext)
-    )
+    files = sorted(path for ext in IMAGE_EXTENSIONS for path in dest_dir.glob("*" + ext))
     if d_from is None and d_to is None:
         return files
 
@@ -496,10 +511,15 @@ def normalize_extensions(
     Only files following the card naming pattern are touched, and an existing
     target is never overwritten (reported as a conflict).
     """
-    stats = {"checked": 0, "renamed": 0, "ok": 0, "conflicts": 0, "unsupported": 0}
-    paths = sorted(
-        path for ext in IMAGE_EXTENSIONS for path in dest_dir.glob("*" + ext)
-    )
+    stats = {
+        "checked": 0,
+        "renamed": 0,
+        "ok": 0,
+        "conflicts": 0,
+        "unsupported": 0,
+        "errors": 0,
+    }
+    paths = sorted(path for ext in IMAGE_EXTENSIONS for path in dest_dir.glob("*" + ext))
     for path in paths:
         if not LOCAL_IMAGE_DATE_RE.match(path.name):
             continue
@@ -529,7 +549,12 @@ def normalize_extensions(
         if dry_run:
             _log(log, f"  would rename {path.name} -> {target.name}")
             continue
-        os.replace(path, target)
+        try:
+            os.replace(path, target)
+        except OSError as exc:
+            stats["errors"] += 1
+            _log(log, f"  error renaming {path.name} -> {target.name}: {exc}")
+            continue
         _log(log, f"  renamed {path.name} -> {target.name}")
         stats["renamed"] += 1
     return stats
@@ -639,20 +664,21 @@ def fetch_inbox_adif(
     if "Your ADIF log file has been built" not in html:
         text = _visible_text(html)
         lowered = text.lower()
+        # Check the benign "empty range" page first: eQSL sometimes prefixes it
+        # with "Sorry", which is also a common login-error word.
+        if NO_QSO_RE.search(text):
+            raise EQSLNoQSOError(
+                "No QSOs were found for the selected date range (nothing to download)."
+            )
         if AUTH_ERROR_RE.search(text) or ("username" in lowered and "password" in lowered):
             raise EQSLAuthError(
                 "Login failed: eQSL rejected your callsign or password. "
                 "Check your credentials (and the QTH nickname, if set) and try again."
             )
-        if NO_QSO_RE.search(text):
-            raise EQSLNoQSOError(
-                "No QSOs were found for the selected date range (nothing to download)."
-            )
-        snippet = text[:200] or "(empty response)"
-        raise EQSLError(
-            "DownloadInBox did not return an ADIF file. "
-            f"Server response: {snippet}"
-        )
+        snippet = sanitize_error(text[:200] or "(empty response)")
+        if password:
+            snippet = snippet.replace(password, "***")
+        raise EQSLError(f"DownloadInBox did not return an ADIF file. Server response: {snippet}")
 
     if progress:
         progress(1, 3, "locating link")
@@ -660,7 +686,7 @@ def fetch_inbox_adif(
     if not m:
         raise EQSLError("Could not find ADIF download link in DownloadInBox response.")
 
-    adif_url = urljoin(r.url, m.group(1))
+    adif_url = _resolve_adif_url(r.url, m.group(1))
     if progress:
         progress(2, 3, "downloading file")
     ar = session.get(adif_url, timeout=120)
@@ -677,7 +703,8 @@ def extract_image_url(html: str, page_url: str) -> Optional[str]:
     m = IMG_SRC_RE.search(html)
     if not m:
         return None
-    return urljoin(page_url, m.group(1))
+    link = unescape(m.group(1)).strip().replace("\\", "/")
+    return urljoin(page_url, link)
 
 
 def download_card(
@@ -716,24 +743,26 @@ def download_card(
         r.raise_for_status()
         html = r.text
 
-        if "Throttling invoked" in html:
-            _log(log, f"Throttling detected; waiting {wait}s and retrying...")
-            import time as _time
-
-            _time.sleep(wait)
-            continue
+        throttled = "Throttling invoked" in html
+        if throttled:
+            _log(log, f"Throttling detected; waiting {wait}s before continuing...")
+            time.sleep(wait)
 
         if "Error:" in html:
             err = re.search(r"Error:.*", html)
             msg = err.group(0).strip() if err else "Error in GeteQSL response"
+            msg = sanitize_error(msg)
+            if password:
+                msg = msg.replace(password, "***")
             return False, msg
 
         img_url = extract_image_url(html, r.url)
         if not img_url:
             if attempt == 0 and attempts > 1:
-                import time as _time
-
-                _time.sleep(wait)
+                # The throttle page may still contain the image; only sleep
+                # here when we have not already waited above.
+                if not throttled:
+                    time.sleep(wait)
                 continue
             return False, "No image URL in GeteQSL response"
 
@@ -748,11 +777,9 @@ def download_card(
         if extension is None:
             return False, f"Unsupported image format ({kind})"
         if not _is_valid_image_bytes(content):
-            return False, (
-                "Downloaded image failed validation "
-                f"(kind={kind}, size={len(content)})"
-            )
+            return False, (f"Downloaded image failed validation (kind={kind}, size={len(content)})")
 
+        dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / (_strip_image_extension(base_name) + extension)
         # Atomic write: never leave a half-written card behind.
         tmp = dest.with_name(dest.name + ".part")
@@ -788,8 +815,7 @@ def scan_local_qsos(
 
     with ProcessPoolExecutor(max_workers=workers, mp_context=MP_CONTEXT) as pool:
         futures = [
-            pool.submit(classify_local_file, name, qso, dest_dir)
-            for name, qso in by_name.items()
+            pool.submit(classify_local_file, name, qso, dest_dir) for name, qso in by_name.items()
         ]
         for fut in as_completed(futures):
             status, name, qso = fut.result()

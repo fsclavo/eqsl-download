@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 import pytest
@@ -13,6 +14,7 @@ from eqsl_core import (
     GET_EQSL,
     EQSLAuthError,
     EQSLError,
+    EQSLNoQSOError,
     QSO,
     download_card,
     extract_image_url,
@@ -37,26 +39,20 @@ def test_fetch_inbox_adif_success(requests_mock):
     )
     requests_mock.get(ADIF_URL, text=ADIF_BODY)
 
-    out = fetch_inbox_adif(
-        make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31)
-    )
+    out = fetch_inbox_adif(make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31))
     assert "W1AW" in out
 
 
 def test_fetch_inbox_adif_missing_success_phrase(requests_mock):
     requests_mock.get(DOWNLOAD_INBOX, text="<html>Wrong password</html>")
     with pytest.raises(EQSLError):
-        fetch_inbox_adif(
-            make_session(), "user", "bad", "", date(2024, 1, 1), date(2024, 12, 31)
-        )
+        fetch_inbox_adif(make_session(), "user", "bad", "", date(2024, 1, 1), date(2024, 12, 31))
 
 
 def test_fetch_inbox_adif_missing_link(requests_mock):
     requests_mock.get(DOWNLOAD_INBOX, text="Your ADIF log file has been built")
     with pytest.raises(EQSLError):
-        fetch_inbox_adif(
-            make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31)
-        )
+        fetch_inbox_adif(make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31))
 
 
 def test_fetch_inbox_adif_bad_credentials_is_friendly(requests_mock):
@@ -65,12 +61,64 @@ def test_fetch_inbox_adif_bad_credentials_is_friendly(requests_mock):
         text="<html><body><h2>Invalid UserName or Password</h2></body></html>",
     )
     with pytest.raises(EQSLAuthError) as excinfo:
-        fetch_inbox_adif(
-            make_session(), "user", "wrong", "", date(2024, 1, 1), date(2024, 12, 31)
-        )
+        fetch_inbox_adif(make_session(), "user", "wrong", "", date(2024, 1, 1), date(2024, 12, 31))
     message = str(excinfo.value)
     assert "Login failed" in message
     assert "<" not in message
+
+
+def test_fetch_inbox_adif_recognises_official_auth_error(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text="<html><body>Error: No match on eQSL_User/eQSL_Pswd</body></html>",
+    )
+    with pytest.raises(EQSLAuthError):
+        fetch_inbox_adif(make_session(), "user", "wrong", "", date(2024, 1, 1), date(2024, 12, 31))
+
+
+def test_fetch_inbox_adif_sorry_no_qsos_is_not_an_auth_error(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text="<html><body><h2>Sorry, no QSOs found for that date range.</h2></body></html>",
+    )
+    with pytest.raises(EQSLNoQSOError):
+        fetch_inbox_adif(make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31))
+
+
+def test_fetch_inbox_adif_no_incoming_eqsls_is_no_qso(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text="<html><body>You have no incoming eQSLs at this time.</body></html>",
+    )
+    with pytest.raises(EQSLNoQSOError):
+        fetch_inbox_adif(make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31))
+
+
+def test_fetch_inbox_adif_accepts_an_unquoted_adif_link(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text=(
+            "<html><a HREF=../downloadedFiles/abc.adi>Your ADIF log file has been built</a></html>"
+        ),
+    )
+    requests_mock.get(re.compile(r".*/downloadedFiles/abc\.adi"), text=ADIF_BODY)
+
+    out = fetch_inbox_adif(make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31))
+    assert "W1AW" in out
+
+
+def test_fetch_inbox_adif_normalises_backslash_links(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text=(
+            r'<html><a HREF="..\downloadedFiles\abc.adi">'
+            "Your ADIF log file has been built</a></html>"
+        ),
+    )
+    requests_mock.get(re.compile(r".*/downloadedFiles/abc\.adi"), text=ADIF_BODY)
+
+    out = fetch_inbox_adif(make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31))
+    assert "W1AW" in out
 
 
 def test_fetch_inbox_adif_unknown_failure_hides_html(requests_mock):
@@ -79,9 +127,7 @@ def test_fetch_inbox_adif_unknown_failure_hides_html(requests_mock):
         text="<html><body><p>An unexpected server condition</p></body></html>",
     )
     with pytest.raises(EQSLError) as excinfo:
-        fetch_inbox_adif(
-            make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31)
-        )
+        fetch_inbox_adif(make_session(), "user", "pass", "", date(2024, 1, 1), date(2024, 12, 31))
     message = str(excinfo.value)
     assert "An unexpected server condition" in message
     assert "<" not in message
@@ -93,6 +139,12 @@ def test_extract_image_url():
     assert extract_image_url(html, page) == IMG_URL
     assert extract_image_url("<html>Error: nope</html>", page) is None
     assert extract_image_url("<html>no image here</html>", page) is None
+
+
+def test_extract_image_url_accepts_unquoted_and_spaced_src():
+    page = "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
+    html = "<html><body><IMG SRC = CFFileServlet/_cf_image/abc.png></body></html>"
+    assert extract_image_url(html, page) == IMG_URL
 
 
 def test_download_card_success(requests_mock, tmp_path, png_bytes):
@@ -108,6 +160,18 @@ def test_download_card_success(requests_mock, tmp_path, png_bytes):
     assert dest.read_bytes() == png_bytes
     assert not dest.with_name(dest.name + ".part").exists()
     assert not (tmp_path / "card.jpg").exists()
+
+
+def test_download_card_creates_missing_destination(requests_mock, tmp_path, png_bytes):
+    requests_mock.get(GET_EQSL, text=f'<html><img src="{IMG_URL}"></html>')
+    requests_mock.get(IMG_URL, content=png_bytes)
+
+    dest = tmp_path / "nested" / "cards"
+    qso = QSO("W1AW", "20240315", "1423", "20m", "FT8")
+    ok, _ = download_card(make_session(), "user", "pass", qso, dest, "card")
+
+    assert ok is True
+    assert (dest / "card.png").read_bytes() == png_bytes
 
 
 def test_download_card_atomic_failure_leaves_no_partial(
@@ -142,6 +206,27 @@ def test_download_card_throttling_retries(requests_mock, tmp_path, png_bytes, mo
     ok, _ = download_card(make_session(), "user", "pass", qso, tmp_path, "card")
     assert ok is True
     assert requests_mock.call_count == 3  # throttle + retry + image
+
+
+def test_download_card_uses_image_from_throttle_page(
+    requests_mock, tmp_path, png_bytes, monkeypatch
+):
+    # eQSL documents the throttle warning as non-fatal: the page may still
+    # contain the requested <img> URL, which should be used.
+    monkeypatch.setattr(eqsl_core, "THROTTLE_WAIT_SEC", 0)
+    requests_mock.get(
+        GET_EQSL,
+        text=(
+            "<html><!-- Warning: Processor Overload - Throttling invoked -->"
+            f'<img src="{IMG_URL}"></html>'
+        ),
+    )
+    requests_mock.get(IMG_URL, content=png_bytes)
+
+    qso = QSO("W1AW", "20240315", "1423", "20m", "FT8")
+    ok, _ = download_card(make_session(), "user", "pass", qso, tmp_path, "card")
+    assert ok is True
+    assert requests_mock.call_count == 2  # GeteQSL + image, no retry needed
 
 
 def test_download_card_error_response(requests_mock, tmp_path):
@@ -193,9 +278,7 @@ def test_fetch_inbox_adif_sends_expected_params(requests_mock):
     )
     requests_mock.get(ADIF_URL, text=ADIF_BODY)
 
-    fetch_inbox_adif(
-        make_session(), "user", "pass", "Home", date(2024, 1, 2), date(2024, 3, 4)
-    )
+    fetch_inbox_adif(make_session(), "user", "pass", "Home", date(2024, 1, 2), date(2024, 3, 4))
     query = {k.lower(): v for k, v in requests_mock.request_history[0].qs.items()}
     assert query["username"] == ["user"]
     assert query["limitdatelo"] == ["01/02/2024"]
@@ -237,14 +320,11 @@ def test_does_not_retry_on_400(http_server):
     assert state["count"] == 1
 
 
-
 def test_download_card_max_attempts_one(requests_mock, tmp_path, monkeypatch):
     monkeypatch.setattr(eqsl_core, "THROTTLE_WAIT_SEC", 0)
     requests_mock.get(GET_EQSL, text="<html>no image</html>")
     qso = QSO("W1AW", "20240315", "1423", "20m", "FT8")
-    ok, _ = download_card(
-        make_session(), "u", "p", qso, tmp_path, "x", max_attempts=1
-    )
+    ok, _ = download_card(make_session(), "u", "p", qso, tmp_path, "x", max_attempts=1)
     assert ok is False
     assert requests_mock.call_count == 1
 
@@ -253,9 +333,7 @@ def test_download_card_max_attempts_two(requests_mock, tmp_path, monkeypatch):
     monkeypatch.setattr(eqsl_core, "THROTTLE_WAIT_SEC", 0)
     requests_mock.get(GET_EQSL, text="<html>no image</html>")
     qso = QSO("W1AW", "20240315", "1423", "20m", "FT8")
-    ok, _ = download_card(
-        make_session(), "u", "p", qso, tmp_path, "x", max_attempts=2
-    )
+    ok, _ = download_card(make_session(), "u", "p", qso, tmp_path, "x", max_attempts=2)
     assert ok is False
     assert requests_mock.call_count == 2
 

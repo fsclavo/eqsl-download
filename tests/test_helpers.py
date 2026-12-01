@@ -9,7 +9,7 @@ import pytest
 import requests
 
 import eqsl_download
-from eqsl_core import QSO, eqsl_date, format_eta
+from eqsl_core import QSO, eqsl_date, format_eta, sanitize_error
 
 
 def test_eqsl_date():
@@ -109,6 +109,16 @@ def test_write_failures_lists_names(tmp_path):
     assert "a.jpg" in out.read_text(encoding="utf-8")
 
 
+def test_write_failures_handles_oserror(tmp_path):
+    from datetime import date
+
+    log = eqsl_download.Logger(None)
+    qso = QSO("W1AW", "20240101", "1200", "20m", "FT8")
+    target = tmp_path / f"eqsl_failed_{date.today():%Y%m%d}.txt"
+    target.mkdir()
+    assert eqsl_download._write_failures(tmp_path, [("a.jpg", qso, "err")], log) is None
+
+
 def test_download_one_passes_dest_dir_and_base(monkeypatch, tmp_path):
     captured = {}
 
@@ -118,8 +128,13 @@ def test_download_one_passes_dest_dir_and_base(monkeypatch, tmp_path):
 
     monkeypatch.setattr(eqsl_download, "download_card", fake_download)
     ok, msg = eqsl_download._download_one(
-        None, "u", "p", QSO("W1AW", "20240101", "1200", "20m", "FT8"),
-        tmp_path, "base", eqsl_download.Logger(None),
+        None,
+        "u",
+        "p",
+        QSO("W1AW", "20240101", "1200", "20m", "FT8"),
+        tmp_path,
+        "base",
+        eqsl_download.Logger(None),
     )
     assert (ok, msg) == (True, "ok")
     assert captured["args"] == (tmp_path, "base")
@@ -131,11 +146,66 @@ def test_download_one_wraps_request_exception(monkeypatch, tmp_path):
 
     monkeypatch.setattr(eqsl_download, "download_card", fake_download)
     ok, msg = eqsl_download._download_one(
-        None, "u", "p", QSO("W1AW", "20240101", "1200", "20m", "FT8"),
-        tmp_path, "x", eqsl_download.Logger(None),
+        None,
+        "u",
+        "p",
+        QSO("W1AW", "20240101", "1200", "20m", "FT8"),
+        tmp_path,
+        "x",
+        eqsl_download.Logger(None),
     )
     assert ok is False
     assert "boom" in msg
+
+
+def test_download_one_wraps_oserror(monkeypatch, tmp_path):
+    def fake_download(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    ok, msg = eqsl_download._download_one(
+        None,
+        "u",
+        "p",
+        QSO("W1AW", "20240101", "1200", "20m", "FT8"),
+        tmp_path,
+        "x",
+        eqsl_download.Logger(None),
+    )
+    assert ok is False
+    assert "disk full" in msg
+
+
+def test_download_one_redacts_credentials(monkeypatch, tmp_path):
+    def fake_download(*a, **k):
+        raise requests.RequestException(
+            "connection failed: https://www.eqsl.cc/qslcard/GeteQSL.cfm"
+            "?Username=LU1ABC&Password=SUPERSECRET"
+        )
+
+    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    ok, msg = eqsl_download._download_one(
+        None,
+        "u",
+        "p",
+        QSO("W1AW", "20240101", "1200", "20m", "FT8"),
+        tmp_path,
+        "x",
+        eqsl_download.Logger(None),
+    )
+    assert ok is False
+    assert "SUPERSECRET" not in msg
+    assert "Username=***" in msg
+    assert "Password=***" in msg
+
+
+def test_sanitize_error_handles_encoded_values():
+    message = "GET /x?UserName=LU2EFI&Password=p%26secret&QTHNickname=Home"
+    cleaned = sanitize_error(message)
+    assert "LU2EFI" not in cleaned
+    assert "p%26secret" not in cleaned
+    assert "Home" not in cleaned
+    assert cleaned.count("=***") == 3
 
 
 def test_logger_quiet_suppresses_but_summary_prints(tmp_path, capsys):

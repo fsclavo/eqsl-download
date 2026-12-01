@@ -37,6 +37,7 @@ from eqsl_core import (
     list_local_images,
     make_session,
     parse_adif,
+    sanitize_error,
     scan_local_qsos,
     validate_local_paths,
 )
@@ -219,9 +220,7 @@ class EQSLCardGUI:
         pass_frame = ttk.Frame(cred)
         pass_frame.grid(row=1, column=1, sticky="ew", pady=(6, 0))
         pass_frame.columnconfigure(0, weight=1)
-        self.pass_entry = ttk.Entry(
-            pass_frame, textvariable=self.password_var, show="*"
-        )
+        self.pass_entry = ttk.Entry(pass_frame, textvariable=self.password_var, show="*")
         self.pass_entry.grid(row=0, column=0, sticky="ew")
         ttk.Checkbutton(
             pass_frame,
@@ -243,16 +242,22 @@ class EQSLCardGUI:
 
         self.date_mode_var = tk.StringVar(value="year")
         ttk.Radiobutton(
-            rng, text="Full year", value="year",
-            variable=self.date_mode_var, command=self._update_date_mode,
+            rng,
+            text="Full year",
+            value="year",
+            variable=self.date_mode_var,
+            command=self._update_date_mode,
         ).grid(row=0, column=0, sticky="w")
         self.year_var = tk.StringVar(value=str(date.today().year))
         self.year_entry = ttk.Entry(rng, textvariable=self.year_var, width=8)
         self.year_entry.grid(row=0, column=1, sticky="w", padx=(6, 20))
 
         ttk.Radiobutton(
-            rng, text="From:", value="range",
-            variable=self.date_mode_var, command=self._update_date_mode,
+            rng,
+            text="From:",
+            value="range",
+            variable=self.date_mode_var,
+            command=self._update_date_mode,
         ).grid(row=0, column=2, sticky="w")
         self.from_var = tk.StringVar(value=f"{date.today().year}-01-01")
         self.from_entry = ttk.Entry(rng, textvariable=self.from_var, width=12)
@@ -263,9 +268,9 @@ class EQSLCardGUI:
         self.to_entry = ttk.Entry(rng, textvariable=self.to_var, width=12)
         self.to_entry.grid(row=0, column=5, sticky="w", padx=(6, 0))
 
-        ttk.Label(
-            rng, text="Date format: YYYY-MM-DD", style="Sub.TLabel"
-        ).grid(row=1, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        ttk.Label(rng, text="Date format: YYYY-MM-DD", style="Sub.TLabel").grid(
+            row=1, column=0, columnspan=6, sticky="w", pady=(6, 0)
+        )
 
         # ---- Destination ----
         dest = ttk.LabelFrame(outer, text="Destination folder", padding=10)
@@ -276,20 +281,14 @@ class EQSLCardGUI:
         ttk.Button(dest, text="Choose…", command=self._choose_dest).grid(
             row=0, column=1, padx=(8, 0)
         )
-        ttk.Button(dest, text="Open", command=self._open_dest).grid(
-            row=0, column=2, padx=(8, 0)
-        )
+        ttk.Button(dest, text="Open", command=self._open_dest).grid(row=0, column=2, padx=(8, 0))
 
         # ---- Actions ----
         actions = ttk.Frame(outer)
         actions.grid(row=4, column=0, sticky="ew", pady=(12, 0))
-        self.download_btn = ttk.Button(
-            actions, text="Download cards", command=self._on_download
-        )
+        self.download_btn = ttk.Button(actions, text="Download cards", command=self._on_download)
         self.download_btn.pack(side="left")
-        self.validate_btn = ttk.Button(
-            actions, text="Validate folder", command=self._on_validate
-        )
+        self.validate_btn = ttk.Button(actions, text="Validate folder", command=self._on_validate)
         self.validate_btn.pack(side="left", padx=(8, 0))
         self.cancel_btn = ttk.Button(
             actions, text="Stop", command=self._on_cancel, state="disabled"
@@ -304,9 +303,7 @@ class EQSLCardGUI:
         self.progress = ttk.Progressbar(prog, mode="determinate", maximum=100)
         self.progress.grid(row=0, column=0, sticky="ew")
         self.status_var = tk.StringVar(value="Ready.")
-        ttk.Label(prog, textvariable=self.status_var).grid(
-            row=1, column=0, sticky="w", pady=(4, 0)
-        )
+        ttk.Label(prog, textvariable=self.status_var).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
         log_frame = ttk.LabelFrame(outer, text="Log", padding=6)
         log_frame.grid(row=6, column=0, sticky="nsew", pady=(10, 0))
@@ -314,13 +311,16 @@ class EQSLCardGUI:
         log_frame.rowconfigure(0, weight=1)
         log_frame.columnconfigure(0, weight=1)
         self.log_text = tk.Text(
-            log_frame, height=10, wrap="none", state="disabled",
-            background="#111111", foreground="#dddddd", insertbackground="#dddddd",
+            log_frame,
+            height=10,
+            wrap="none",
+            state="disabled",
+            background="#111111",
+            foreground="#dddddd",
+            insertbackground="#dddddd",
         )
         self.log_text.grid(row=0, column=0, sticky="nsew")
-        self.log_scroll_y = ttk.Scrollbar(
-            log_frame, orient="vertical", command=self.log_text.yview
-        )
+        self.log_scroll_y = ttk.Scrollbar(log_frame, orient="vertical", command=self.log_text.yview)
         self.log_scroll_y.grid(row=0, column=1, sticky="ns")
         self.log_scroll_x = ttk.Scrollbar(
             log_frame, orient="horizontal", command=self.log_text.xview
@@ -425,7 +425,10 @@ class EQSLCardGUI:
         self.validate_btn.configure(state=state)
         self.cancel_btn.configure(state="normal" if busy else "disabled")
         for entry in (
-            self.pass_entry, self.year_entry, self.from_entry, self.to_entry,
+            self.pass_entry,
+            self.year_entry,
+            self.from_entry,
+            self.to_entry,
         ):
             if entry is not None:
                 entry.configure(state="disabled" if busy else "normal")
@@ -520,8 +523,7 @@ class EQSLCardGUI:
                 self._emit(
                     "done",
                     "Validation: no files to check in the selected range.",
-                    {"kind": "validate", "ok": 0, "corrupt": 0, "total": 0,
-                     "dest": str(dest)},
+                    {"kind": "validate", "ok": 0, "corrupt": 0, "total": 0, "dest": str(dest)},
                 )
                 return
             ok, corrupt, corrupt_names = validate_local_paths(
@@ -532,9 +534,7 @@ class EQSLCardGUI:
             for name in sorted(corrupt_names):
                 self._emit("log", f"  CORRUPT: {name}")
             mismatches = [
-                (p.name, want)
-                for p in paths
-                if (want := extension_mismatch(p)) is not None
+                (p.name, want) for p in paths if (want := extension_mismatch(p)) is not None
             ]
             for name, want in mismatches:
                 self._emit(
@@ -544,8 +544,13 @@ class EQSLCardGUI:
             self._emit(
                 "done",
                 f"Validation finished — ok={ok} corrupt={corrupt} total={len(paths)}",
-                {"kind": "validate", "ok": ok, "corrupt": corrupt,
-                 "total": len(paths), "dest": str(dest)},
+                {
+                    "kind": "validate",
+                    "ok": ok,
+                    "corrupt": corrupt,
+                    "total": len(paths),
+                    "dest": str(dest),
+                },
             )
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
             self._emit("error", f"Validation error: {exc}")
@@ -562,11 +567,16 @@ class EQSLCardGUI:
             self._emit("status", f"[{i}/{total}] {name}")
             try:
                 ok, msg = download_card(
-                    session, callsign, password, qso, dest, name,
+                    session,
+                    callsign,
+                    password,
+                    qso,
+                    dest,
+                    name,
                     log=lambda m: self._emit("log", m),
                 )
-            except requests.RequestException as exc:
-                ok, msg = False, str(exc)
+            except (requests.RequestException, OSError) as exc:
+                ok, msg = False, sanitize_error(str(exc))
 
             if ok:
                 downloaded += 1
@@ -594,7 +604,12 @@ class EQSLCardGUI:
 
             self._emit("status", "Downloading ADIF from eQSL…")
             adif_text = fetch_inbox_adif(
-                session, callsign, password, qth, d_from, d_to,
+                session,
+                callsign,
+                password,
+                qth,
+                d_from,
+                d_to,
                 progress=self._progress_cb,
             )
             if self.cancel_event.is_set():
@@ -607,8 +622,15 @@ class EQSLCardGUI:
                 self._emit(
                     "done",
                     "No QSOs in the selected range.",
-                    {"kind": "download", "downloaded": 0, "skipped": 0,
-                     "corrupt": 0, "failed": 0, "total": 0, "dest": str(dest)},
+                    {
+                        "kind": "download",
+                        "downloaded": 0,
+                        "skipped": 0,
+                        "corrupt": 0,
+                        "failed": 0,
+                        "total": 0,
+                        "dest": str(dest),
+                    },
                 )
                 return
 
@@ -625,8 +647,8 @@ class EQSLCardGUI:
                     self._emit("log", f"  collision: {name}")
 
             self._emit("status", "Scanning local folder…")
-            skipped, corrupt, missing, to_fetch, corrupt_names, _missing = (
-                scan_local_qsos(by_name, dest, workers, progress=self._progress_cb)
+            skipped, corrupt, missing, to_fetch, corrupt_names, _missing = scan_local_qsos(
+                by_name, dest, workers, progress=self._progress_cb
             )
             for name in sorted(corrupt_names):
                 self._emit("log", f"  CORRUPT (will re-download): {name}")
@@ -640,17 +662,24 @@ class EQSLCardGUI:
                 self._emit(
                     "done",
                     "Nothing pending: everything is downloaded and valid.",
-                    {"kind": "download", "downloaded": 0, "skipped": skipped,
-                     "corrupt": corrupt, "failed": 0, "total": total,
-                     "dest": str(dest)},
+                    {
+                        "kind": "download",
+                        "downloaded": 0,
+                        "skipped": skipped,
+                        "corrupt": corrupt,
+                        "failed": 0,
+                        "total": total,
+                        "dest": str(dest),
+                    },
                 )
                 return
 
-            downloaded, failed = self._download_pass(
-                session, callsign, password, to_fetch, dest
-            )
+            downloaded, failed = self._download_pass(session, callsign, password, to_fetch, dest)
 
             if failed and not self.cancel_event.is_set():
+                if not self._interruptible_sleep(GET_DELAY_SEC):
+                    self._emit("done", "Cancelled.")
+                    return
                 self._emit("log", f"Retrying {len(failed)} failed download(s)…")
                 items = [(name, qso) for name, qso, _msg in failed]
                 retry_downloaded, still_failed = self._download_pass(
@@ -667,14 +696,20 @@ class EQSLCardGUI:
                 "done",
                 f"Download finished — new={downloaded} valid={skipped} "
                 f"failed={len(failed)} total={total}",
-                {"kind": "download", "downloaded": downloaded, "skipped": skipped,
-                 "corrupt": corrupt, "failed": len(failed), "total": total,
-                 "dest": str(dest)},
+                {
+                    "kind": "download",
+                    "downloaded": downloaded,
+                    "skipped": skipped,
+                    "corrupt": corrupt,
+                    "failed": len(failed),
+                    "total": total,
+                    "dest": str(dest),
+                },
             )
-        except (requests.RequestException, EQSLError) as exc:
-            self._emit("error", str(exc))
+        except (requests.RequestException, EQSLError, OSError) as exc:
+            self._emit("error", sanitize_error(str(exc)))
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
-            self._emit("error", f"Unexpected error: {exc}")
+            self._emit("error", f"Unexpected error: {sanitize_error(str(exc))}")
 
     def _interruptible_sleep(self, seconds: float) -> bool:
         """Sleep, returning False early if cancellation was requested."""
