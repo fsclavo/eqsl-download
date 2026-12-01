@@ -70,7 +70,8 @@ def render(size: int) -> Image.Image:
     # Card header stripe
     draw.rounded_rectangle(
         [card[0], card[1], card[2], card[1] + int(26 * scale)],
-        radius=int(12 * scale), fill=(24, 92, 170, 255),
+        radius=int(12 * scale),
+        fill=(24, 92, 170, 255),
     )
     draw.rectangle(
         [card[0], card[1] + int(16 * scale), card[2], card[1] + int(26 * scale)],
@@ -79,19 +80,27 @@ def render(size: int) -> Image.Image:
 
     # Text on the card
     draw.text(
-        (int(128 * scale), int(99 * scale)), "QSL",
-        font=_font(int(20 * scale)), fill=(255, 255, 255, 255), anchor="mm",
+        (int(128 * scale), int(99 * scale)),
+        "QSL",
+        font=_font(int(20 * scale)),
+        fill=(255, 255, 255, 255),
+        anchor="mm",
     )
     draw.text(
-        (int(128 * scale), int(148 * scale)), "eQSL",
-        font=_font(int(34 * scale)), fill=(18, 52, 110, 255), anchor="mm",
+        (int(128 * scale), int(148 * scale)),
+        "eQSL",
+        font=_font(int(34 * scale)),
+        fill=(18, 52, 110, 255),
+        anchor="mm",
     )
 
     # Radio waves top-left
     for r in (16, 27, 38):
         bbox = [
-            int((22 - r) * scale), int((30 - r) * scale),
-            int((22 + r) * scale), int((30 + r) * scale),
+            int((22 - r) * scale),
+            int((30 - r) * scale),
+            int((22 + r) * scale),
+            int((30 + r) * scale),
         ]
         draw.arc(bbox, start=200, end=340, fill=(255, 196, 80, 255), width=max(2, int(4 * scale)))
     draw.ellipse(
@@ -102,7 +111,8 @@ def render(size: int) -> Image.Image:
     # Bottom accent bar
     draw.rounded_rectangle(
         [int(52 * scale), int(200 * scale), int(204 * scale), int(212 * scale)],
-        radius=int(6 * scale), fill=(255, 196, 80, 255),
+        radius=int(6 * scale),
+        fill=(255, 196, 80, 255),
     )
     return base
 

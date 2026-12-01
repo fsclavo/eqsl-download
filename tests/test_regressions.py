@@ -60,7 +60,9 @@ def test_scan_local_qsos_invokes_progress(tmp_path):
     path.write_bytes(b"x")
     calls = []
     scan_local_qsos(
-        {"a.jpg": _qso()}, tmp_path, 1,
+        {"a.jpg": _qso()},
+        tmp_path,
+        1,
         progress=lambda d, t, s: calls.append((d, t, s)),
     )
     assert calls

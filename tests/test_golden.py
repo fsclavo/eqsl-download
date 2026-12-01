@@ -30,9 +30,7 @@ def _fixture(name: str) -> str:
 
 
 ADIF_BODY = (
-    "<EOH>\n"
-    "<CALL:5>W1AW <QSO_DATE:8>20240315 <TIME_ON:4>1200 "
-    "<BAND:3>20m <MODE:3>FT8 <EOR>\n"
+    "<EOH>\n<CALL:5>W1AW <QSO_DATE:8>20240315 <TIME_ON:4>1200 <BAND:3>20m <MODE:3>FT8 <EOR>\n"
 )
 
 
@@ -40,9 +38,7 @@ def test_inbox_ok_fixture(requests_mock):
     requests_mock.get(DOWNLOAD_INBOX, text=_fixture("inbox_ok.html"))
     requests_mock.get(re.compile(r".*/qslcard/download\.cfm"), text=ADIF_BODY)
 
-    adif = fetch_inbox_adif(
-        make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31)
-    )
+    adif = fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
     qsos = parse_adif(adif)
     assert len(qsos) == 1
     assert qsos[0].call == "W1AW"
@@ -51,26 +47,20 @@ def test_inbox_ok_fixture(requests_mock):
 def test_inbox_error_fixture(requests_mock):
     requests_mock.get(DOWNLOAD_INBOX, text=_fixture("inbox_error.html"))
     with pytest.raises(EQSLError):
-        fetch_inbox_adif(
-            make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31)
-        )
+        fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
 
 
 def test_inbox_bad_login_fixture_is_a_friendly_auth_error(requests_mock):
     requests_mock.get(DOWNLOAD_INBOX, text=_fixture("inbox_bad_login.html"))
     with pytest.raises(EQSLAuthError) as excinfo:
-        fetch_inbox_adif(
-            make_session(), "u", "wrong", "", date(2024, 1, 1), date(2024, 12, 31)
-        )
+        fetch_inbox_adif(make_session(), "u", "wrong", "", date(2024, 1, 1), date(2024, 12, 31))
     message = str(excinfo.value)
     assert "Login failed" in message
     assert "<" not in message  # no raw HTML in the user-facing message
 
 
 def test_geteqsl_ok_fixture_extracts_image_url():
-    url = extract_image_url(
-        _fixture("geteqsl_ok.html"), "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
-    )
+    url = extract_image_url(_fixture("geteqsl_ok.html"), "https://www.eqsl.cc/qslcard/GeteQSL.cfm")
     assert url is not None
     assert url.endswith("CFFileServlet/_cf_image/abc123.PNG")
 
@@ -100,7 +90,5 @@ def test_download_card_from_fixture(requests_mock, tmp_path, png_bytes):
 def test_inbox_no_qso_fixture(requests_mock):
     requests_mock.get(DOWNLOAD_INBOX, text=_fixture("inbox_no_qso.html"))
     with pytest.raises(EQSLNoQSOError) as excinfo:
-        fetch_inbox_adif(
-            make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31)
-        )
+        fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
     assert "No QSOs" in str(excinfo.value)

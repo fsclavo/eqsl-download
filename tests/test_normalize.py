@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import eqsl_core
 from eqsl_core import normalize_extensions
 
 BASE = "LU1-20240315_1423-W1AW-20m-FT8"
@@ -72,3 +73,18 @@ def test_png_with_jpeg_content_is_renamed_to_jpg(tmp_path, jpeg_bytes):
     stats = normalize_extensions(tmp_path)
     assert stats["renamed"] == 1
     assert (tmp_path / (BASE + ".jpg")).exists()
+
+
+def test_replace_error_is_reported_not_fatal(tmp_path, png_bytes, monkeypatch):
+    original = tmp_path / (BASE + ".jpg")
+    original.write_bytes(png_bytes)
+
+    def boom(*args, **kwargs):
+        raise OSError("target is locked")
+
+    monkeypatch.setattr(eqsl_core.os, "replace", boom)
+    stats = normalize_extensions(tmp_path)
+
+    assert stats["errors"] == 1
+    assert stats["renamed"] == 0
+    assert original.exists()

@@ -45,9 +45,7 @@ def test_version_is_semi_semver():
 
 
 def test_dependabot_config():
-    data = yaml.safe_load(
-        (WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8")
-    )
+    data = yaml.safe_load((WORKFLOWS.parent / "dependabot.yml").read_text(encoding="utf-8"))
     assert data["version"] == 2
     ecosystems = {update["package-ecosystem"] for update in data["updates"]}
     assert {"github-actions", "pip"}.issubset(ecosystems)

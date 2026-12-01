@@ -19,10 +19,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Install ruff
-        run: python -m pip install ruff
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
       - name: Run ruff
         run: ruff check .
+      - name: Check formatting
+        run: ruff format --check .
 
   test:
     name: Tests (py${{ matrix.python-version }})

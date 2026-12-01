@@ -38,12 +38,15 @@ from eqsl_core import (
     make_session,
     normalize_extensions,
     parse_adif,
+    sanitize_error,
     scan_local_qsos,
     validate_local_paths,
 )
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-DEFAULT_DEST = SCRIPT_DIR
+# In a frozen AppImage the script directory is read-only; use the current
+# directory for the CLI unless the user passes --dest explicitly.
+DEFAULT_DEST = Path.cwd() if getattr(sys, "frozen", False) else SCRIPT_DIR
 
 
 class ProgressBar:
@@ -117,6 +120,7 @@ class Logger:
         self._fh = None
         self.quiet = quiet
         if path is not None:
+            path = path.expanduser()
             path.parent.mkdir(parents=True, exist_ok=True)
             self._fh = open(path, "a", encoding="utf-8")
 
@@ -182,9 +186,7 @@ def resolve_credentials(args: argparse.Namespace) -> tuple[str, str, str]:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(
-        description="Download eQSL.cc card images for a QSO date range."
-    )
+    p = argparse.ArgumentParser(description="Download eQSL.cc card images for a QSO date range.")
     p.add_argument(
         "--version",
         action="version",
@@ -319,7 +321,10 @@ def parse_args() -> argparse.Namespace:
 
 def run_validate_only(args: argparse.Namespace, log: Logger) -> int:
     """Local-only validation: no credentials, no ADIF, no download."""
-    dest: Path = args.dest
+    dest: Path = args.dest.expanduser()
+    if not dest.is_dir():
+        print(f"Destination folder does not exist: {dest}", file=sys.stderr)
+        return 1
     log(f"[validate-only] Scanning local images in {dest} (no login / no download)")
     if args.from_date and args.to_date:
         log(f"  QSO date filter: {args.from_date} .. {args.to_date}")
@@ -347,15 +352,10 @@ def run_validate_only(args: argparse.Namespace, log: Logger) -> int:
             log(f"    {name}")
 
     mismatches = [
-        (path.name, want)
-        for path in paths
-        if (want := extension_mismatch(path)) is not None
+        (path.name, want) for path in paths if (want := extension_mismatch(path)) is not None
     ]
     if mismatches:
-        log(
-            f"  extension mismatches ({len(mismatches)}) — "
-            "run --normalize-extensions to fix:"
-        )
+        log(f"  extension mismatches ({len(mismatches)}) — run --normalize-extensions to fix:")
         for name, want in mismatches:
             log(f"    {name} -> {want}")
 
@@ -368,7 +368,10 @@ def run_validate_only(args: argparse.Namespace, log: Logger) -> int:
 
 def run_normalize_extensions(args: argparse.Namespace, log: Logger) -> int:
     """Rename card files so their extension matches the real image content."""
-    dest: Path = args.dest
+    dest: Path = args.dest.expanduser()
+    if not dest.is_dir():
+        print(f"Destination folder does not exist: {dest}", file=sys.stderr)
+        return 1
     log(f"[normalize] Checking image extensions in {dest} ...")
     if args.dry_run:
         log("  dry run: no files will be renamed")
@@ -379,9 +382,9 @@ def run_normalize_extensions(args: argparse.Namespace, log: Logger) -> int:
     log.summary(
         f"Done. normalize checked={stats['checked']} renamed={stats['renamed']} "
         f"ok={stats['ok']} conflicts={stats['conflicts']} "
-        f"unsupported={stats['unsupported']}"
+        f"unsupported={stats['unsupported']} errors={stats['errors']}"
     )
-    return 1 if stats["conflicts"] else 0
+    return 1 if stats["conflicts"] or stats["errors"] else 0
 
 
 def _download_one(
@@ -396,16 +399,20 @@ def _download_one(
 ) -> tuple[bool, str]:
     try:
         return download_card(
-            session, username, password, qso, dest_dir, base_name,
-            log=log, max_attempts=max_attempts,
+            session,
+            username,
+            password,
+            qso,
+            dest_dir,
+            base_name,
+            log=log,
+            max_attempts=max_attempts,
         )
-    except requests.RequestException as exc:
-        return False, str(exc)
+    except (requests.RequestException, OSError) as exc:
+        return False, sanitize_error(str(exc))
 
 
-def _write_failures(
-    dest: Path, failed: list[tuple[str, QSO, str]], log: Logger
-) -> Optional[Path]:
+def _write_failures(dest: Path, failed: list[tuple[str, QSO, str]], log: Logger) -> Optional[Path]:
     if not failed:
         return None
     failures_file = dest / f"eqsl_failed_{date.today():%Y%m%d}.txt"
@@ -422,8 +429,13 @@ def _write_failures(
 
 def main() -> int:
     args = parse_args()
+    args.dest = args.dest.expanduser()
     dest: Path = args.dest
-    log = Logger(args.log_file, quiet=args.quiet)
+    try:
+        log = Logger(args.log_file, quiet=args.quiet)
+    except OSError as exc:
+        print(f"Could not open log file: {exc}", file=sys.stderr)
+        return 1
 
     try:
         if args.validate_only:
@@ -431,7 +443,14 @@ def main() -> int:
         if args.normalize_extensions:
             return run_normalize_extensions(args, log)
 
-        assert args.from_date is not None and args.to_date is not None
+        if args.from_date is None or args.to_date is None:
+            print("Internal error: missing date range.", file=sys.stderr)
+            return 1
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"Could not create destination folder {dest}: {exc}", file=sys.stderr)
+            return 1
 
         username, password, qth = resolve_credentials(args)
 
@@ -451,7 +470,7 @@ def main() -> int:
             )
         except (requests.RequestException, EQSLError) as exc:
             bar.finish("error")
-            print(str(exc), file=sys.stderr)
+            print(sanitize_error(str(exc)), file=sys.stderr)
             return 1
         bar.finish()
 
@@ -530,9 +549,7 @@ def main() -> int:
             left = pending - i
             eta = format_eta(left, args.delay) if left else "0s"
             dl_bar.update(i - 1, f"ETA {eta} | {name}")
-            ok, msg = _download_one(
-                session, username, password, qso, dest, name, log, args.retries
-            )
+            ok, msg = _download_one(session, username, password, qso, dest, name, log, args.retries)
             if ok:
                 downloaded += 1
             else:
@@ -548,6 +565,9 @@ def main() -> int:
         dl_bar.finish(f"ok={downloaded} fail={len(failed_items)}")
 
         if failed_items:
+            # Keep the same spacing between the last attempt and the retry pass.
+            if args.delay:
+                time.sleep(args.delay)
             log(f"Retrying {len(failed_items)} failed download(s) ...")
             retry_bar = ProgressBar(len(failed_items), enabled=not args.quiet)
             still_failed: list[tuple[str, QSO, str]] = []
@@ -561,9 +581,7 @@ def main() -> int:
                 else:
                     still_failed.append((name, qso, msg))
                     retry_bar.note(f"FAILED (retry) {name}: {msg}")
-                retry_bar.update(
-                    i, f"ok={downloaded} fail={len(still_failed)} | {name}"
-                )
+                retry_bar.update(i, f"ok={downloaded} fail={len(still_failed)} | {name}")
                 if i < len(failed_items):
                     time.sleep(args.delay)
             retry_bar.finish(f"ok={downloaded} fail={len(still_failed)}")

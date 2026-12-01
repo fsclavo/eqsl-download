@@ -40,16 +40,21 @@ The window asks for your callsign, password, optional QTH nickname, a date
 range (whole year or a custom range), and the destination folder. It shows a
 progress bar and a live log, and can run a local **validation** pass (honouring
 the selected date range) without logging in. Callsign, QTH, folder, date mode
-and window geometry are remembered between runs in a per-user config file; the
-password is never stored. When a run finishes, a summary dialog shows the
-counts, and the **Open** button next to the destination opens that folder in
-your file manager.
+and window geometry are remembered between runs in a per-user config file
+(`~/.config/eQSL-Card-Downloader/config.json` on Linux,
+`%APPDATA%\eQSL-Card-Downloader\config.json` on Windows); the password is never
+stored. When a run finishes, a summary dialog shows the counts, and the
+**Open** button next to the destination opens that folder in your file manager.
 
-The bundled binary can still act as the CLI, e.g.:
+The bundled Linux AppImage (and running from source) can still act as the CLI,
+e.g.:
 
 ```bash
 eqsl-card-downloader --validate-only --dest ~/tarjetas
 ```
+
+The Windows installer is GUI-only: the executable is built without a console,
+so it cannot behave as a terminal CLI.
 
 ## Command line
 
@@ -63,7 +68,7 @@ python3 eqsl_download.py --from 2024-01-01 --to 2024-06-30
 # Custom destination folder
 python3 eqsl_download.py --year 2024 --dest ~/tarjetas
 
-# Validate local JPGs only (no login, no download)
+# Validate local images only (no login, no download)
 python3 eqsl_download.py --validate-only
 python3 eqsl_download.py --validate-only --year 2024 --dest ~/tarjetas
 ```
@@ -83,8 +88,8 @@ On download runs you will be prompted for:
 | `--year YYYY` | Shortcut for `--from YYYY-01-01 --to YYYY-12-31` |
 | `--from YYYY-MM-DD` | Start QSO date (must be used with `--to`) |
 | `--to YYYY-MM-DD` | End QSO date |
-| `--dest DIR` | Destination folder (default: script directory) |
-| `--validate-only` | Structural image check of local `*.jpg` only |
+| `--dest DIR` | Destination folder (created for download runs if missing; default: script directory, or current directory in frozen builds) |
+| `--validate-only` | Structural image check of local images (`.jpg`, `.jpeg`, `.png`) |
 | `--dry-run` | Fetch the ADIF and list pending cards without downloading |
 | `--force` | Re-download every card, ignoring valid files already on disk |
 | `--only-missing` | Download only absent cards (leave corrupt files untouched) |
@@ -103,7 +108,7 @@ Rules:
 
 - Use either `--year` **or** `--from`/`--to`, not both.
 - Download mode requires a date range.
-- `--validate-only` may omit dates (scans every `*.jpg` in the folder).
+- `--validate-only` may omit dates (scans every supported image in the folder).
 
 Non-interactive example (e.g. cron; keep the secret out of the command line):
 
@@ -126,7 +131,7 @@ the same file — the tool keeps one card and prints a collision warning.
 [1/4] DownloadInBox  →  HTML with ADIF link  →  fetch .adi/.txt
 [2/4] Parse ADIF     →  QSO list, dedupe by target filename
 [3/4] Local scan     →  ok | corrupt | missing  (multiprocess image check)
-[4/4] GeteQSL        →  card HTML → CF image URL → save .jpg  (rate-limited)
+[4/4] GeteQSL        →  card HTML → CF image URL → save .jpg/.png  (rate-limited)
 ```
 
 - **Inbox ADIF:** `GET DownloadInBox.cfm` with `UserName`, `Password`,
@@ -144,7 +149,9 @@ the same file — the tool keeps one card and prints a collision warning.
   the real content (fix with `--normalize-extensions`).
 - **Card download:** `GET GeteQSL.cfm`, scrape the ColdFusion image servlet URL,
   save it. Delay **11 s** between calls (~5.4/min); on *"Throttling invoked"*
-  wait **20 s** and retry. Post-download files failing validation are deleted.
+  wait **20 s** and retry, using the image URL if the throttle page still
+  contains one. Downloaded bytes failing validation are discarded without
+  writing a file.
 
 ## Output filenames
 
@@ -189,11 +196,12 @@ context (required for frozen builds and safe when the GUI forks from a thread).
 ## Testing
 
 QA runs on every push/PR via `.github/workflows/ci.yml` (lint + tests on Python
-3.9–3.12 + a GUI smoke test under `xvfb` + an AppImage build check). Locally:
+3.12–3.14 + a GUI smoke test under `xvfb` + an AppImage build check). Locally:
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
 ruff check .                                   # lint
+ruff format --check .                          # formatting
 pytest                                         # all tests
 pytest -m "not gui" --cov=eqsl_core --cov=eqsl_download   # tests + coverage
 xvfb-run -a pytest tests/test_gui_smoke.py     # GUI smoke (needs a display)
@@ -219,15 +227,26 @@ Both builds are wired for CI (`.github/workflows/release.yml`):
   Inno Setup compiles `packaging/windows/installer.iss` (`iscc`). The installer
   lands in `Releases/`.
 
+The local Linux build needs Python 3.12+, `venv`, Tkinter and network access
+(PyInstaller, Pillow and `appimagetool` are downloaded into a throwaway build
+environment).
+
 To publish a release, bump `VERSION`, tag and push:
 
 ```bash
-git tag v1.0.0 && git push origin v1.0.0
+VERSION=1.9.0
+printf '%s\n' "$VERSION" > VERSION
+git add VERSION
+git commit -m "Bump version to $VERSION"
+git tag "v$VERSION"
+git push origin main --tags
 ```
 
-The workflow builds the AppImage and the Windows `Setup.exe`, then attaches
-both to the GitHub Release together with a `SHA256SUMS` file. To verify a
-download:
+The tag is the version that the release workflow writes into the built
+artifacts; the `VERSION` file is what `--version` reports when running from
+source. The workflow builds the AppImage and the Windows `Setup.exe`, then
+attaches both to the GitHub Release together with a `SHA256SUMS` file. To
+verify a download:
 
 ```bash
 sha256sum -c SHA256SUMS
@@ -244,8 +263,10 @@ bash packaging/linux/build_appimage.sh
 
 ## Limitations / caveats
 
-- Credentials are interactive only (not CLI flags or env vars) — good for
-  interactive use, awkward for cron.
+- Credentials are never stored. They are prompted interactively by default;
+  use `--callsign` and `--password-stdin` for cron. eQSL's documented API puts
+  them in the query string, so always use HTTPS and avoid sharing logs; the
+  program redacts credential-like values from its own error messages.
 - The ADIF parser is intentionally minimal; unusual ADIF layouts may be skipped.
 - Relies on eQSL HTML phrases and img URL patterns; site markup changes can
   break parsing.

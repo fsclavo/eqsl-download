@@ -30,9 +30,7 @@ def main(argv: list[str]) -> int:
         print(f"Not a directory: {directory}", file=sys.stderr)
         return 2
 
-    files = sorted(
-        p for p in directory.iterdir() if p.is_file() and p.name != "SHA256SUMS"
-    )
+    files = sorted(p for p in directory.iterdir() if p.is_file() and p.name != "SHA256SUMS")
     if not files:
         print(f"No files to checksum in {directory}", file=sys.stderr)
         return 1
