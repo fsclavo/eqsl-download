@@ -210,6 +210,22 @@ def _fake_session(monkeypatch):
     monkeypatch.setattr(eqsl_gui, "make_session", lambda: object())
 
 
+def test_messagebox_uses_application_default_font(gui_app):
+    app, root = gui_app
+    captured = {}
+
+    def close_messagebox():
+        try:
+            captured["font"] = str(root.tk.call(".__tk__messagebox.msg", "cget", "-font"))
+        finally:
+            root.tk.call("destroy", ".__tk__messagebox")
+
+    root.after(100, close_messagebox)
+    eqsl_gui.messagebox.showinfo("Title", "Hello world", parent=root)
+
+    assert "TkDefaultFont" in captured["font"]
+
+
 def test_toggle_password_and_prefs(gui_app):
     app, _root = gui_app
     assert str(app.pass_entry["show"]) == "*"
