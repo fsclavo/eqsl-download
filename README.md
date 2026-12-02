@@ -212,6 +212,7 @@ python3 -m pip install -r requirements-dev.txt
 ruff check .                                   # lint
 ruff format --check .                          # formatting
 pytest                                         # all tests
+pytest tests/test_properties.py                # property-based core tests
 pytest -m "not gui" --cov=eqsl_core --cov=eqsl_download   # tests + coverage
 xvfb-run -a pytest tests/test_gui_smoke.py     # GUI smoke (needs a display)
 ```
@@ -223,7 +224,9 @@ classification/scanning, filename-collision detection, the download pipeline
 (success, throttling, errors, retries, failure export), request parameters,
 golden HTML fixtures for the scraper, the CLI (`--validate-only`, `--dry-run`,
 `--version`, `--log-file`, exit codes), GUI startup/validation and saved
-preferences. CI enforces **≥90% on `eqsl_core`** and **≥80% on `eqsl_download`**.
+preferences. Property-based tests with Hypothesis cover arbitrary ADIF text,
+length-prefixed records, path-safe filenames and image-validator invariants.
+CI enforces **≥90% on `eqsl_core`** and **≥80% on `eqsl_download`**.
 
 ## Building releases
 
