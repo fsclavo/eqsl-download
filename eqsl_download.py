@@ -27,6 +27,7 @@ from eqsl_core import (
     DEFAULT_SCAN_WORKERS,
     GET_DELAY_SEC,
     EQSLError,
+    EQSLNoQSOError,
     QSO,
     build_by_name,
     download_card,
@@ -468,6 +469,10 @@ def main() -> int:
                 args.to_date,
                 progress=lambda d, t, s: bar.update(d, s),
             )
+        except EQSLNoQSOError:
+            bar.finish("no QSOs")
+            log.summary("Nothing to download: no QSOs found for the selected date range.")
+            return 0
         except (requests.RequestException, EQSLError) as exc:
             bar.finish("error")
             print(sanitize_error(str(exc)), file=sys.stderr)

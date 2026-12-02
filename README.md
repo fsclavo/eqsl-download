@@ -41,7 +41,8 @@ python3 eqsl_gui.py
 The window asks for your callsign, password, optional QTH nickname, a date
 range (whole year or a custom range), and the destination folder. It shows a
 progress bar and a live log, and can run a local **validation** pass (honouring
-the selected date range) without logging in. Callsign, QTH, folder, date mode
+the selected date range) or **normalize image extensions** without logging in.
+Callsign, QTH, folder, date mode
 and window geometry are remembered between runs in a per-user config file
 (`~/.config/eQSL-Card-Downloader/config.json` on Linux,
 `%APPDATA%\eQSL-Card-Downloader\config.json` on Windows); the password is never
@@ -125,8 +126,8 @@ printf '%s\n' "$EQSL_PASSWORD" | python3 eqsl_download.py --year 2024 \
   --callsign LU1ABC --qth Home --password-stdin --delay 12 --retries 3
 ```
 
-Exit codes: `0` on success; `1` if any download failed, or if `--validate-only`
-found corrupt files.
+Exit codes: `0` on success (including “no QSOs found”); `1` if any download
+failed, or if `--validate-only` found corrupt files.
 
 After the main pass, failed downloads are retried once; anything still failing
 is written to `eqsl_failed_YYYYMMDD.txt` in the destination folder. Filenames
@@ -224,8 +225,8 @@ the ADIF parser, the `QSO` model, structural JPEG/PNG validation, local file
 classification/scanning, filename-collision detection, the download pipeline
 (success, throttling, errors, retries, failure export), request parameters,
 golden HTML fixtures for the scraper, the CLI (`--validate-only`, `--dry-run`,
-`--version`, `--log-file`, exit codes), GUI startup/validation and saved
-preferences. Property-based tests with Hypothesis cover arbitrary ADIF text,
+`--version`, `--log-file`, exit codes), GUI startup/validation/normalization
+and saved preferences. Property-based tests with Hypothesis cover arbitrary ADIF text,
 length-prefixed records, path-safe filenames and image-validator invariants.
 Fault-injection tests cover network exceptions, HTTP status failures, disk
 write/destination errors and corrupt payloads. CI enforces **≥90% on
