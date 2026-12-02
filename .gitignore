@@ -15,6 +15,7 @@ htmlcov/
 # Build output
 build/
 dist/
+mutants/
 
 # Release artifacts (keep the folder, not the binaries)
 Releases/*

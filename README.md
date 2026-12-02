@@ -187,6 +187,7 @@ eqsl_download.py        # CLI front-end
 eqsl_gui.py             # Tkinter GUI front-end (eQSL Card Downloader)
 VERSION                 # single source of truth for the version
 requirements-build.txt  # pinned PyInstaller/Pillow versions for frozen builds
+requirements-qa.txt     # optional mutation-testing tooling
 assets/                 # generated app icons (PNG + ICO)
 packaging/
   make_icons.py         # regenerates assets/
@@ -229,6 +230,23 @@ length-prefixed records, path-safe filenames and image-validator invariants.
 Fault-injection tests cover network exceptions, HTTP status failures, disk
 write/destination errors and corrupt payloads. CI enforces **≥90% on
 `eqsl_core`** and **≥80% on `eqsl_download`**.
+
+## Mutation testing
+
+Mutation testing is not a PR gate. `.github/workflows/mutation.yml` runs
+weekly and on manual dispatch against `eqsl_core.py`, using the fast core test
+selection configured in `pyproject.toml`; results are uploaded as the
+`mutation-results` artifact. Use surviving mutants to add assertions, not as a
+hard score target.
+
+Locally:
+
+```bash
+python3 -m pip install -r requirements-qa.txt
+mutmut run --max-children 2
+mutmut results
+mutmut export-cicd-stats
+```
 
 ## Building releases
 
