@@ -67,6 +67,23 @@ def test_appimagetool_download_is_pinned():
     assert "command -v appimagetool" not in text
 
 
+def test_mutation_workflow_is_manual_and_scheduled():
+    data = _load("mutation.yml")
+    triggers = data.get("on") or data.get(True)
+    assert triggers is not None
+    assert "workflow_dispatch" in triggers
+    assert "schedule" in triggers
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["mutmut"]["steps"])
+    assert "mutmut run" in runs
+    assert "export-cicd-stats" in runs
+
+
+def test_mutation_tool_is_pinned():
+    root = WORKFLOWS.parents[1]
+    text = (root / "requirements-qa.txt").read_text(encoding="utf-8")
+    assert "mutmut==" in text
+
+
 def test_ci_triggers_on_push_and_pr():
     data = _load("ci.yml")
     # PyYAML (YAML 1.1) parses the bare key ``on`` as boolean True.

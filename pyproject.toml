@@ -29,3 +29,19 @@ select = ["E", "F", "W", "B"]
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
+
+[tool.mutmut]
+source_paths = ["eqsl_core.py"]
+mutants_dir = "mutants"
+pytest_add_cli_args_test_selection = [
+    "tests/test_adif.py",
+    "tests/test_model.py",
+    "tests/test_images.py",
+    "tests/test_local.py",
+    "tests/test_normalize.py",
+    "tests/test_dedup.py",
+    "tests/test_regressions.py",
+    "tests/test_http.py",
+    "tests/test_golden.py",
+    "tests/test_properties.py",
+]
