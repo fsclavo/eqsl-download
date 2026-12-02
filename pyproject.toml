@@ -33,6 +33,7 @@ indent-style = "space"
 [tool.mutmut]
 source_paths = ["eqsl_core.py"]
 mutants_dir = "mutants"
+also_copy = ["VERSION"]
 pytest_add_cli_args_test_selection = [
     "tests/test_adif.py",
     "tests/test_model.py",
@@ -44,4 +45,5 @@ pytest_add_cli_args_test_selection = [
     "tests/test_http.py",
     "tests/test_golden.py",
     "tests/test_properties.py",
+    "tests/test_core_helpers.py",
 ]
