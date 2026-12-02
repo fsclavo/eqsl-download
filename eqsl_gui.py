@@ -163,6 +163,15 @@ def format_summary(summary: dict) -> str:
     )
 
 
+def _configure_dialog_font(root: tk.Tk) -> None:
+    """Use the application's default font for native message-box text.
+
+    Tk on X11 uses ``TkCaptionFont`` (larger and bold) for ``tk_messageBox``
+    bodies by default; that makes summaries look unlike the rest of the app.
+    """
+    root.option_add("*Dialog.msg.font", "TkDefaultFont")
+
+
 def open_path(path: Path) -> None:
     """Open a folder in the platform file manager (best effort)."""
     try:
@@ -179,6 +188,7 @@ def open_path(path: Path) -> None:
 class EQSLCardGUI:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
+        _configure_dialog_font(root)
         self.msg_queue: "queue.Queue[tuple]" = queue.Queue()
         self.worker: Optional[threading.Thread] = None
         self.cancel_event = threading.Event()
