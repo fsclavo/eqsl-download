@@ -28,6 +28,7 @@ from eqsl_core import (
     DEFAULT_SCAN_WORKERS,
     GET_DELAY_SEC,
     EQSLError,
+    EQSLNoQSOError,
     QSO,
     build_by_name,
     download_card,
@@ -36,6 +37,7 @@ from eqsl_core import (
     get_version,
     list_local_images,
     make_session,
+    normalize_extensions,
     parse_adif,
     sanitize_error,
     scan_local_qsos,
@@ -137,6 +139,19 @@ def format_summary(summary: dict) -> str:
             f"Total: {summary.get('total', 0)}\n\n"
             f"Folder:\n{dest}"
         )
+    if summary.get("kind") == "normalize":
+        return (
+            "Extension normalization finished.\n\n"
+            f"Checked: {summary.get('checked', 0)}\n"
+            f"Renamed: {summary.get('renamed', 0)}\n"
+            f"Already OK: {summary.get('ok', 0)}\n"
+            f"Conflicts: {summary.get('conflicts', 0)}\n"
+            f"Unsupported: {summary.get('unsupported', 0)}\n"
+            f"Errors: {summary.get('errors', 0)}\n\n"
+            f"Folder:\n{dest}"
+        )
+    if summary.get("kind") == "no_qso":
+        return f"No QSOs were found for the selected date range.\n\nFolder:\n{dest}"
     return (
         "Download finished.\n\n"
         f"Downloaded: {summary.get('downloaded', 0)}\n"
@@ -290,6 +305,10 @@ class EQSLCardGUI:
         self.download_btn.pack(side="left")
         self.validate_btn = ttk.Button(actions, text="Validate folder", command=self._on_validate)
         self.validate_btn.pack(side="left", padx=(8, 0))
+        self.normalize_btn = ttk.Button(
+            actions, text="Normalize extensions", command=self._on_normalize
+        )
+        self.normalize_btn.pack(side="left", padx=(8, 0))
         self.cancel_btn = ttk.Button(
             actions, text="Stop", command=self._on_cancel, state="disabled"
         )
@@ -423,6 +442,7 @@ class EQSLCardGUI:
         state = "disabled" if busy else "normal"
         self.download_btn.configure(state=state)
         self.validate_btn.configure(state=state)
+        self.normalize_btn.configure(state=state)
         self.cancel_btn.configure(state="normal" if busy else "disabled")
         for entry in (
             self.pass_entry,
@@ -495,6 +515,22 @@ class EQSLCardGUI:
         self._log(f"=== Local validation {dates[0]} .. {dates[1]} -> {dest} ===")
         self._start_worker(self._validate_worker, dest, dates)
 
+    def _on_normalize(self) -> None:
+        if self.busy:
+            return
+        dest = Path(self.dest_var.get().strip() or _default_dest()).expanduser()
+        if not dest.is_dir():
+            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}")
+            return
+        if not messagebox.askyesno(
+            APP_NAME,
+            f"Rename card files whose extension does not match their content?\n\nFolder:\n{dest}",
+        ):
+            return
+        self._log("")
+        self._log(f"=== Normalize extensions -> {dest} ===")
+        self._start_worker(self._normalize_worker, dest)
+
     def _on_cancel(self) -> None:
         if self.busy:
             self.cancel_event.set()
@@ -554,6 +590,20 @@ class EQSLCardGUI:
             )
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
             self._emit("error", f"Validation error: {exc}")
+
+    def _normalize_worker(self, dest: Path) -> None:
+        try:
+            self._emit("status", "Normalizing image extensions…")
+            stats = normalize_extensions(dest, log=lambda message: self._emit("log", message))
+            summary = {"kind": "normalize", "dest": str(dest), **stats}
+            self._emit(
+                "done",
+                f"Normalization finished — renamed={stats['renamed']} "
+                f"conflicts={stats['conflicts']} errors={stats['errors']}",
+                summary,
+            )
+        except Exception as exc:  # noqa: BLE001 - surface any error to the user
+            self._emit("error", f"Normalization error: {sanitize_error(str(exc))}")
 
     def _download_pass(
         self, session, callsign, password, items, dest
@@ -705,6 +755,12 @@ class EQSLCardGUI:
                     "total": total,
                     "dest": str(dest),
                 },
+            )
+        except EQSLNoQSOError:
+            self._emit(
+                "done",
+                "No QSOs found for the selected date range.",
+                {"kind": "no_qso", "dest": str(dest)},
             )
         except (requests.RequestException, EQSLError, OSError) as exc:
             self._emit("error", sanitize_error(str(exc)))

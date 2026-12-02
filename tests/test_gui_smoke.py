@@ -150,6 +150,24 @@ def test_format_summary_download_and_validate():
     assert "Valid: 3" in validate
     assert "Corrupt: 1" in validate
 
+    normalize = eqsl_gui.format_summary(
+        {
+            "kind": "normalize",
+            "checked": 4,
+            "renamed": 2,
+            "ok": 1,
+            "conflicts": 1,
+            "unsupported": 0,
+            "errors": 0,
+            "dest": "/tmp/x",
+        }
+    )
+    assert "Renamed: 2" in normalize
+    assert "Conflicts: 1" in normalize
+
+    no_qso = eqsl_gui.format_summary({"kind": "no_qso", "dest": "/tmp/x"})
+    assert "No QSOs" in no_qso
+
 
 # ---------------------------------------------------------------- GUI workers
 ADIF = (
@@ -313,6 +331,29 @@ def test_download_worker_no_qsos(monkeypatch, gui_app, tmp_path):
     assert done and done[-1][2]["total"] == 0
 
 
+def test_download_worker_no_qso_exception_is_success(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    _fake_session(monkeypatch)
+
+    def no_qsos(*args, **kwargs):
+        raise eqsl_gui.EQSLNoQSOError("No QSOs were found")
+
+    monkeypatch.setattr(eqsl_gui, "fetch_inbox_adif", no_qsos)
+
+    app._download_worker(
+        "LU1ABC",
+        "pw",
+        "",
+        (eqsl_gui.date(2024, 1, 1), eqsl_gui.date(2024, 12, 31)),
+        tmp_path,
+    )
+    messages = _drain(app)
+    assert not any(m[0] == "error" for m in messages)
+    done = [m for m in messages if m[0] == "done"]
+    assert done and done[-1][2]["kind"] == "no_qso"
+    assert done[-1][2]["dest"] == str(tmp_path)
+
+
 def test_download_pass_redacts_credentials(monkeypatch, gui_app, tmp_path):
     app, _root = gui_app
 
@@ -431,3 +472,42 @@ def test_validate_worker_logs_extension_mismatch(monkeypatch, gui_app, tmp_path,
     app._validate_worker(tmp_path, (eqsl_gui.date(2024, 1, 1), eqsl_gui.date(2024, 12, 31)))
     messages = _drain(app)
     assert any(m[0] == "log" and "EXTENSION" in m[1] and "-> .jpg" in m[1] for m in messages)
+
+
+def test_normalize_worker_emits_summary(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    stats = {
+        "checked": 3,
+        "renamed": 2,
+        "ok": 1,
+        "conflicts": 0,
+        "unsupported": 0,
+        "errors": 0,
+    }
+    monkeypatch.setattr(eqsl_gui, "normalize_extensions", lambda dest, log=None: stats)
+
+    app._normalize_worker(tmp_path)
+
+    done = [m for m in _drain(app) if m[0] == "done"]
+    assert done and done[-1][2] == {
+        "kind": "normalize",
+        "dest": str(tmp_path),
+        **stats,
+    }
+
+
+def test_on_normalize_confirms_and_starts_worker(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    app.dest_var.set(str(tmp_path))
+    monkeypatch.setattr(eqsl_gui.messagebox, "askyesno", lambda *args, **kwargs: True)
+    captured = {}
+    monkeypatch.setattr(
+        app,
+        "_start_worker",
+        lambda target, *args: captured.update(target=target, args=args),
+    )
+
+    app._on_normalize()
+
+    assert captured["target"] == app._normalize_worker
+    assert captured["args"] == (tmp_path,)

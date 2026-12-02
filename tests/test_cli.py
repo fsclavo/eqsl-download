@@ -167,6 +167,18 @@ def test_main_handles_empty_adif(monkeypatch, tmp_path):
     assert eqsl_download.main() == 0
 
 
+def test_main_treats_no_qsos_as_success(monkeypatch, tmp_path, sample_adif, capsys):
+    _patch_download_run(monkeypatch, tmp_path, sample_adif)
+
+    def no_qsos(*args, **kwargs):
+        raise eqsl_download.EQSLNoQSOError("No QSOs were found")
+
+    monkeypatch.setattr(eqsl_download, "fetch_inbox_adif", no_qsos)
+    assert eqsl_download.main() == 0
+    assert "Nothing to download" in capsys.readouterr().out
+    assert not list(tmp_path.glob("eqsl_failed_*.txt"))
+
+
 def test_main_reports_destination_creation_error(monkeypatch, tmp_path, sample_adif):
     _patch_download_run(monkeypatch, tmp_path / "new", sample_adif)
 
