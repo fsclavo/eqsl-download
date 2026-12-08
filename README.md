@@ -265,7 +265,9 @@ All builds are wired for CI (`.github/workflows/release.yml`):
 
 Both Linux builds share `packaging/linux/build_bundle.sh`. Build dependencies
 are pinned in `requirements-build.txt`, and `appimagetool` is pinned to 1.9.1
-and verified against its SHA256 before use. The local build needs Python 3.12+,
+for x86_64/aarch64 and verified against its SHA256 before use. Linux builds are
+native: PyInstaller does not cross-compile, so `ARCH` must match the build host.
+The local build needs Python 3.12+,
 `venv`, Tkinter, `dpkg-deb` and network access (dependencies are downloaded into
 a throwaway build environment). The `.deb` is built on Ubuntu 22.04 and requires
 `libc6 >= 2.35` (Ubuntu 22.04+/Debian 12+); use the AppImage on older systems.

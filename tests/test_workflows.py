@@ -62,6 +62,8 @@ def test_appimagetool_download_is_pinned():
     root = WORKFLOWS.parents[1]
     text = (root / "packaging" / "linux" / "build_appimage.sh").read_text(encoding="utf-8")
     assert "APPIMAGETOOL_SHA256" in text
+    assert "APPIMAGETOOL_ARCH" in text
+    assert "aarch64" in text
     assert "releases/download/${APPIMAGETOOL_VERSION}" in text
     assert "releases/download/continuous" not in text
     assert "command -v appimagetool" not in text

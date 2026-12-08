@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 import requests
@@ -210,6 +211,10 @@ def _fake_session(monkeypatch):
     monkeypatch.setattr(eqsl_gui, "make_session", lambda: object())
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="inspects the X11 tk_messageBox widget font",
+)
 def test_messagebox_uses_application_default_font(gui_app):
     app, root = gui_app
     captured = {}
