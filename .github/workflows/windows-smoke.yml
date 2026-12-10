@@ -6,7 +6,7 @@ on:
       tag:
         description: Release tag to test
         required: true
-        default: v1.9.1
+        default: v1.10.0
 
 permissions:
   contents: read
@@ -17,6 +17,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download installer and checksums
         shell: pwsh
         env:
@@ -42,29 +44,11 @@ jobs:
           if ($actual -ne $expected) { throw "Installer checksum mismatch" }
           "INSTALLER=$installer" >> $env:GITHUB_ENV
 
-      - name: Install silently
+      - name: Install and launch GUI
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $dir = Join-Path $env:RUNNER_TEMP "eqsl-smoke"
-          $p = Start-Process -FilePath $env:INSTALLER `
-            -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir") `
-            -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
-          $exe = Join-Path $dir "eQSL_Card_Downloader.exe"
-          if (-not (Test-Path $exe)) { throw "Installed executable not found" }
-          "EXE_PATH=$exe" >> $env:GITHUB_ENV
-
-      - name: Launch GUI and verify it stays up
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $p = Start-Process -FilePath $env:EXE_PATH `
-            -WorkingDirectory (Split-Path $env:EXE_PATH) `
-            -PassThru
-          Start-Sleep -Seconds 8
-          $p.Refresh()
-          if ($p.HasExited) { throw "GUI exited with code $($p.ExitCode)" }
-          if ($p.MainWindowHandle -eq 0) { throw "GUI started but has no window" }
-          Write-Host "GUI is running (PID $($p.Id), title '$($p.MainWindowTitle)')"
-          Stop-Process -Id $p.Id -Force
+          $expected = "${{ inputs.tag }}".TrimStart("v")
+          & "$env:GITHUB_WORKSPACE\packaging\windows\smoke_install.ps1" `
+            -Installer $env:INSTALLER `
+            -ExpectedVersion $expected

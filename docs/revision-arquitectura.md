@@ -208,12 +208,17 @@ Implementado sobre el árbol posterior a `40ee2f4`:
 - **F-08:** se rechazan combinaciones ignoradas (`--validate-only` + `--normalize-extensions`,
   `--force`/`--only-missing` con modos locales, fechas con normalize).
 
-Verificación local: **298 tests no-GUI + 24 GUI**, todos pasan; cobertura **95%** en
+Verificación local: **301 tests no-GUI + 27 GUI**, todos pasan; cobertura **95%** en
 `eqsl_core` + `eqsl_download`. No se hizo el refactor F-03 de presenter/controller: tras
 extraer el runner, la GUI ya no concentra la orquestación.
 
 El smoke test del `.deb` publicado en un Debian 12 mínimo encontró un problema real: con
 `--no-install-recommends`, la GUI abortaba con `failed to allocate font` porque faltaba
 `/etc/fonts/fonts.conf`. Se agregó `fontconfig-config` a `Depends` y se publicó **1.9.1**.
-El instalador de Windows también se verificó: `.github/workflows/windows-smoke.yml` lo
-instala en silencio, comprueba el SHA256, lanza la GUI y verifica que la ventana siga viva.
+El instalador de Windows también se verificó y el smoke test quedó automatizado en el
+workflow de release: instala en silencio, comprueba la versión, lanza la GUI y verifica que
+la ventana siga viva. `.github/workflows/windows-smoke.yml` permite repetir la prueba sobre
+un artefacto ya publicado.
+
+**1.10.0** agrega además las opciones **Force re-download** y **Only missing** en la GUI,
+mutuamente excluyentes y equivalentes a los flags del CLI.

@@ -57,6 +57,20 @@ def test_release_gate_runs_gui_smoke_test():
     assert "xvfb-run" in runs
 
 
+def test_release_smoke_tests_windows_installer():
+    data = _load("release.yml")
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["windows"]["steps"])
+    assert "smoke_install.ps1" in runs
+    assert "-ExpectedVersion" in runs
+
+
+def test_manual_windows_smoke_workflow_uses_installer_script():
+    data = _load("windows-smoke.yml")
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["installed-gui"]["steps"])
+    assert "smoke_install.ps1" in runs
+    assert "-ExpectedVersion" in runs
+
+
 def test_build_dependencies_are_pinned():
     root = WORKFLOWS.parents[1]
     text = (root / "requirements-build.txt").read_text(encoding="utf-8")

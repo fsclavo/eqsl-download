@@ -94,6 +94,18 @@ jobs:
         run: |
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=${{ steps.ver.outputs.version }} packaging\windows\installer.iss
 
+      - name: Smoke-test installed GUI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Get-ChildItem -Path Releases -Filter "*_Setup_*.exe" |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $installer) { throw "No installer found in Releases/" }
+          & "$env:GITHUB_WORKSPACE\packaging\windows\smoke_install.ps1" `
+            -Installer $installer.FullName `
+            -ExpectedVersion "${{ steps.ver.outputs.version }}"
+
       - name: Upload installer
         uses: actions/upload-artifact@v7
         with:

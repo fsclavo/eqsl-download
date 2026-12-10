@@ -299,6 +299,63 @@ def test_on_cancel_sets_event(gui_app):
     assert app.cancel_event.is_set()
 
 
+def test_download_options_are_exclusive(gui_app):
+    app, _root = gui_app
+    app.force_var.set(True)
+    app._on_force_toggle()
+    assert app.only_missing_var.get() is False
+
+    app.only_missing_var.set(True)
+    app._on_only_missing_toggle()
+    assert app.force_var.get() is False
+
+
+def test_on_download_passes_download_options(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    app.callsign_var.set("LU1ABC")
+    app.password_var.set("pw")
+    app.dest_var.set(str(tmp_path))
+    app.date_mode_var.set("year")
+    app.year_var.set("2024")
+    app.force_var.set(True)
+    app._on_force_toggle()
+
+    captured = {}
+    monkeypatch.setattr(
+        app,
+        "_start_worker",
+        lambda target, *args: captured.update(target=target, args=args),
+    )
+    app._on_download()
+
+    assert captured["target"] == app._download_worker
+    assert captured["args"][-2:] == (True, False)
+
+
+def test_download_worker_passes_download_options(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    _fake_session(monkeypatch)
+    captured = {}
+
+    def fake_run(session, username, password, qth, d_from, d_to, dest, options, **kwargs):
+        captured["options"] = options
+        return eqsl_core.DownloadResult(total=1, skipped=1)
+
+    monkeypatch.setattr(eqsl_gui, "run_download", fake_run)
+    app._download_worker(
+        "LU1ABC",
+        "pw",
+        "",
+        (eqsl_gui.date(2024, 1, 1), eqsl_gui.date(2024, 12, 31)),
+        tmp_path,
+        force=True,
+        only_missing=False,
+    )
+
+    assert captured["options"].force is True
+    assert captured["options"].only_missing is False
+
+
 def test_download_worker_success(monkeypatch, gui_app, tmp_path, jpeg_bytes):
     app, _root = gui_app
     _fake_session(monkeypatch)

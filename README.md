@@ -43,7 +43,9 @@ range (whole year or a custom range), and the destination folder. It shows a
 progress bar and a live log, and can run a local **validation** pass (honouring
 the selected date range) or **normalize image extensions** without logging in.
 **Stop** cancels after the current step and reports how many cards are still
-pending; a cancelled run is never presented as a completed download.
+pending; a cancelled run is never presented as a completed download. The
+**Force re-download** and **Only missing** checkboxes mirror the CLI modes and
+are mutually exclusive.
 Callsign, QTH, folder, date mode
 and window geometry are remembered between runs in a per-user config file
 (`~/.config/eQSL-Card-Downloader/config.json` on Linux,
@@ -236,7 +238,8 @@ pytest -m "not gui" --cov=eqsl_core --cov=eqsl_download   # tests + coverage
 xvfb-run -a pytest tests/test_gui_smoke.py     # GUI smoke (needs a display)
 ```
 
-The suite never talks to eQSL: HTTP is mocked with `requests-mock`, and retry
+The release workflow runs the same installer/GUI smoke test before publishing
+the Windows installer. The suite never talks to eQSL: HTTP is mocked with `requests-mock`, and retry
 behaviour is exercised against a throwaway local HTTP server. Coverage includes
 the ADIF parser, the `QSO` model, structural JPEG/PNG validation, local file
 classification/scanning, filename-collision detection, the download pipeline

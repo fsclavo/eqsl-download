@@ -311,9 +311,29 @@ class EQSLCardGUI:
         )
         ttk.Button(dest, text="Open", command=self._open_dest).grid(row=0, column=2, padx=(8, 0))
 
+        # ---- Download options ----
+        options = ttk.LabelFrame(outer, text="Download options", padding=10)
+        options.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        self.force_var = tk.BooleanVar(value=False)
+        self.only_missing_var = tk.BooleanVar(value=False)
+        self.force_check = ttk.Checkbutton(
+            options,
+            text="Force re-download (ignore valid files)",
+            variable=self.force_var,
+            command=self._on_force_toggle,
+        )
+        self.force_check.grid(row=0, column=0, sticky="w", padx=(0, 20))
+        self.only_missing_check = ttk.Checkbutton(
+            options,
+            text="Only missing (leave corrupt files untouched)",
+            variable=self.only_missing_var,
+            command=self._on_only_missing_toggle,
+        )
+        self.only_missing_check.grid(row=0, column=1, sticky="w")
+
         # ---- Actions ----
         actions = ttk.Frame(outer)
-        actions.grid(row=4, column=0, sticky="ew", pady=(12, 0))
+        actions.grid(row=5, column=0, sticky="ew", pady=(12, 0))
         self.download_btn = ttk.Button(actions, text="Download cards", command=self._on_download)
         self.download_btn.pack(side="left")
         self.validate_btn = ttk.Button(actions, text="Validate folder", command=self._on_validate)
@@ -330,7 +350,7 @@ class EQSLCardGUI:
 
         # ---- Progress + log ----
         prog = ttk.Frame(outer)
-        prog.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        prog.grid(row=6, column=0, sticky="ew", pady=(12, 0))
         prog.columnconfigure(0, weight=1)
         self.progress = ttk.Progressbar(prog, mode="determinate", maximum=100)
         self.progress.grid(row=0, column=0, sticky="ew")
@@ -338,8 +358,8 @@ class EQSLCardGUI:
         ttk.Label(prog, textvariable=self.status_var).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
         log_frame = ttk.LabelFrame(outer, text="Log", padding=6)
-        log_frame.grid(row=6, column=0, sticky="nsew", pady=(10, 0))
-        outer.rowconfigure(6, weight=1)
+        log_frame.grid(row=7, column=0, sticky="nsew", pady=(10, 0))
+        outer.rowconfigure(7, weight=1)
         log_frame.rowconfigure(0, weight=1)
         log_frame.columnconfigure(0, weight=1)
         self.log_text = tk.Text(
@@ -428,6 +448,14 @@ class EQSLCardGUI:
         self.from_entry.configure(state=state)
         self.to_entry.configure(state=state)
 
+    def _on_force_toggle(self) -> None:
+        if self.force_var.get():
+            self.only_missing_var.set(False)
+
+    def _on_only_missing_toggle(self) -> None:
+        if self.only_missing_var.get():
+            self.force_var.set(False)
+
     def _choose_dest(self) -> None:
         chosen = filedialog.askdirectory(
             title="Choose destination folder",
@@ -456,6 +484,8 @@ class EQSLCardGUI:
         self.download_btn.configure(state=state)
         self.validate_btn.configure(state=state)
         self.normalize_btn.configure(state=state)
+        self.force_check.configure(state=state)
+        self.only_missing_check.configure(state=state)
         self.cancel_btn.configure(state="normal" if busy else "disabled")
         for entry in (
             self.pass_entry,
@@ -513,9 +543,20 @@ class EQSLCardGUI:
             messagebox.showerror(APP_NAME, f"Could not create the folder:\n{exc}")
             return
 
+        force = bool(self.force_var.get())
+        only_missing = bool(self.only_missing_var.get())
         self._log("")
         self._log(f"=== Download {dates[0]} .. {dates[1]} -> {dest} ===")
-        self._start_worker(self._download_worker, callsign, password, qth, dates, dest)
+        self._start_worker(
+            self._download_worker,
+            callsign,
+            password,
+            qth,
+            dates,
+            dest,
+            force,
+            only_missing,
+        )
 
     def _on_validate(self) -> None:
         if self.busy:
@@ -647,9 +688,13 @@ class EQSLCardGUI:
         qth: str,
         dates: tuple[date, date],
         dest: Path,
+        force: bool = False,
+        only_missing: bool = False,
     ) -> None:
         d_from, d_to = dates
         options = DownloadOptions(
+            force=force,
+            only_missing=only_missing,
             retries=2,
             delay=float(GET_DELAY_SEC),
             workers=min(DEFAULT_SCAN_WORKERS, os.cpu_count() or 4),
