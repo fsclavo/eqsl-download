@@ -210,5 +210,9 @@ Implementado sobre el árbol posterior a `40ee2f4`:
 
 Verificación local: **298 tests no-GUI + 24 GUI**, todos pasan; cobertura **95%** en
 `eqsl_core` + `eqsl_download`. No se hizo el refactor F-03 de presenter/controller: tras
-extraer el runner, la GUI ya no concentra la orquestación. El empaquetado (smoke test real de
-`.deb`/Windows) sigue pendiente si se distribuye.
+extraer el runner, la GUI ya no concentra la orquestación.
+
+El smoke test del `.deb` publicado en un Debian 12 mínimo encontró un problema real: con
+`--no-install-recommends`, la GUI abortaba con `failed to allocate font` porque faltaba
+`/etc/fonts/fonts.conf`. Se agregó `fontconfig-config` a `Depends` y se publicó **1.9.1**.
+El smoke test del instalador de Windows sigue pendiente.

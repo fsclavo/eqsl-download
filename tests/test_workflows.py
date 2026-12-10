@@ -43,6 +43,13 @@ def test_ci_package_builds_deb():
     assert "dpkg-deb --info" in runs
 
 
+def test_deb_declares_fontconfig_for_tk():
+    root = WORKFLOWS.parents[1]
+    text = (root / "packaging" / "linux" / "build_deb.sh").read_text(encoding="utf-8")
+    depends = next(line for line in text.splitlines() if line.startswith("Depends:"))
+    assert "fontconfig-config" in depends
+
+
 def test_release_gate_runs_gui_smoke_test():
     data = _load("release.yml")
     runs = "\n".join(step.get("run", "") for step in data["jobs"]["test"]["steps"])

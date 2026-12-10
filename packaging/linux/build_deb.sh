@@ -117,13 +117,15 @@ chmod 0755 "$PKGROOT"
 chmod -R u=rwX,go=rX "$PKGROOT/usr"
 
 INSTALLED_SIZE="$(du -sk "$PKGROOT" | cut -f1)"
+# Tk needs fontconfig's default config (and a font) even on minimal systems;
+# without it the GUI aborts with "failed to allocate font" on a clean install.
 cat > "$PKGROOT/DEBIAN/control" <<EOF
 Package: $APP
 Version: $VERSION
 Architecture: $DEB_ARCH
 Maintainer: Fernando Sclavo (LU2EFI) <fernando.sclavo@ingenia.la>
 Installed-Size: $INSTALLED_SIZE
-Depends: libc6 (>= $GLIBC_MIN), libxcb1
+Depends: libc6 (>= $GLIBC_MIN), libxcb1, fontconfig-config
 Recommends: xdg-utils
 Section: hamradio
 Priority: optional
