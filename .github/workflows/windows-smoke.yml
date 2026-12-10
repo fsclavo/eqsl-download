@@ -1,0 +1,70 @@
+name: Windows smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to test
+        required: true
+        default: v1.9.1
+
+permissions:
+  contents: read
+
+jobs:
+  installed-gui:
+    name: Install and launch GUI
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download installer and checksums
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          gh release download "${{ inputs.tag }}" `
+            -R fsclavo/eqsl-download `
+            --pattern "*.exe" `
+            --pattern "SHA256SUMS" `
+            --clobber
+
+      - name: Verify installer checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $line = Get-Content SHA256SUMS | Where-Object { $_ -match '\.exe$' }
+          if (-not $line) { throw "No .exe entry in SHA256SUMS" }
+          $parts = $line -split '\s+', 2
+          $expected = $parts[0].ToLowerInvariant()
+          $installer = $parts[1]
+          $actual = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "Installer checksum mismatch" }
+          "INSTALLER=$installer" >> $env:GITHUB_ENV
+
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:RUNNER_TEMP "eqsl-smoke"
+          $p = Start-Process -FilePath $env:INSTALLER `
+            -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$dir") `
+            -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+          $exe = Join-Path $dir "eQSL_Card_Downloader.exe"
+          if (-not (Test-Path $exe)) { throw "Installed executable not found" }
+          "EXE_PATH=$exe" >> $env:GITHUB_ENV
+
+      - name: Launch GUI and verify it stays up
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $p = Start-Process -FilePath $env:EXE_PATH `
+            -WorkingDirectory (Split-Path $env:EXE_PATH) `
+            -PassThru
+          Start-Sleep -Seconds 8
+          $p.Refresh()
+          if ($p.HasExited) { throw "GUI exited with code $($p.ExitCode)" }
+          if ($p.MainWindowHandle -eq 0) { throw "GUI started but has no window" }
+          Write-Host "GUI is running (PID $($p.Id), title '$($p.MainWindowTitle)')"
+          Stop-Process -Id $p.Id -Force
