@@ -215,4 +215,5 @@ extraer el runner, la GUI ya no concentra la orquestación.
 El smoke test del `.deb` publicado en un Debian 12 mínimo encontró un problema real: con
 `--no-install-recommends`, la GUI abortaba con `failed to allocate font` porque faltaba
 `/etc/fonts/fonts.conf`. Se agregó `fontconfig-config` a `Depends` y se publicó **1.9.1**.
-El smoke test del instalador de Windows sigue pendiente.
+El instalador de Windows también se verificó: `.github/workflows/windows-smoke.yml` lo
+instala en silencio, comprueba el SHA256, lanza la GUI y verifica que la ventana siga viva.
