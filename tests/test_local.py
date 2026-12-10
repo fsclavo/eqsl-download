@@ -98,6 +98,20 @@ def test_scan_local_qsos_classifies_and_lists_pending(write_file, jpeg_bytes):
     assert missing_names == [base_c]
 
 
+def test_scan_local_qsos_honours_cancel(write_file, jpeg_bytes):
+    dest = write_file(NAME_A, jpeg_bytes).parent
+    by_name = {NAME_A[:-4]: _qso("W1AW", "20240315")}
+    result = scan_local_qsos(by_name, dest, 1, should_cancel=lambda: True)
+    assert result[0] == result[1] == result[2] == 0
+    assert result[3] == []
+
+
+def test_validate_local_paths_honours_cancel(write_file, jpeg_bytes):
+    path = write_file(NAME_A, jpeg_bytes)
+    ok, corrupt, names = validate_local_paths([path], 1, should_cancel=lambda: True)
+    assert (ok, corrupt, names) == (0, 0, [])
+
+
 def test_end_to_end_adif_to_scan(tmp_path, jpeg_bytes):
     adif = (
         "<EOH>\n"

@@ -16,7 +16,6 @@ import getpass
 import multiprocessing
 import shutil
 import sys
-import time
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
@@ -28,19 +27,14 @@ from eqsl_core import (
     GET_DELAY_SEC,
     EQSLError,
     EQSLNoQSOError,
-    QSO,
-    build_by_name,
-    download_card,
+    DownloadOptions,
     extension_mismatch,
-    fetch_inbox_adif,
-    format_eta,
     get_version,
     list_local_images,
     make_session,
     normalize_extensions,
-    parse_adif,
+    run_download,
     sanitize_error,
-    scan_local_qsos,
     validate_local_paths,
 )
 
@@ -108,6 +102,31 @@ class ProgressBar:
         sys.stdout.write("\n")
         sys.stdout.flush()
         self._last_len = 0
+
+
+class DownloadProgress:
+    """Route stage-aware core progress events to one terminal bar per stage."""
+
+    def __init__(self, enabled: bool = True) -> None:
+        self.enabled = enabled
+        self.stage: Optional[str] = None
+        self.bar: Optional[ProgressBar] = None
+
+    def __call__(self, stage: str, done: int, total: int, text: str) -> None:
+        if not self.enabled:
+            return
+        if stage != self.stage:
+            if self.bar is not None:
+                self.bar.finish()
+            self.bar = ProgressBar(total)
+            self.stage = stage
+        self.bar.update(done, text)
+
+    def finish(self) -> None:
+        if self.bar is not None:
+            self.bar.finish()
+            self.bar = None
+            self.stage = None
 
 
 class Logger:
@@ -287,6 +306,17 @@ def parse_args() -> argparse.Namespace:
     if args.delay < 0:
         p.error("--delay must be >= 0")
 
+    if args.validate_only and args.normalize_extensions:
+        p.error("--validate-only and --normalize-extensions are mutually exclusive.")
+    if args.validate_only and (args.force or args.only_missing):
+        p.error("--force/--only-missing only apply to download runs.")
+    if args.normalize_extensions and (args.force or args.only_missing):
+        p.error("--force/--only-missing cannot be combined with --normalize-extensions.")
+    if args.validate_only and args.dry_run:
+        p.error("--dry-run only applies to download runs or --normalize-extensions.")
+    if args.normalize_extensions and (args.year is not None or args.date_from or args.date_to):
+        p.error("--normalize-extensions is folder-wide and does not accept a date range.")
+
     if args.year is not None:
         if args.date_from or args.date_to:
             p.error("Use either --year or --from/--to, not both.")
@@ -382,50 +412,14 @@ def run_normalize_extensions(args: argparse.Namespace, log: Logger) -> int:
         return 0
     log.summary(
         f"Done. normalize checked={stats['checked']} renamed={stats['renamed']} "
-        f"ok={stats['ok']} conflicts={stats['conflicts']} "
-        f"unsupported={stats['unsupported']} errors={stats['errors']}"
+        f"would_rename={stats['would_rename']} ok={stats['ok']} "
+        f"conflicts={stats['conflicts']} unsupported={stats['unsupported']} "
+        f"invalid={stats['invalid']} unreadable={stats['unreadable']} "
+        f"errors={stats['errors']}"
     )
-    return 1 if stats["conflicts"] or stats["errors"] else 0
-
-
-def _download_one(
-    session: requests.Session,
-    username: str,
-    password: str,
-    qso: QSO,
-    dest_dir: Path,
-    base_name: str,
-    log: Logger,
-    max_attempts: int = 2,
-) -> tuple[bool, str]:
-    try:
-        return download_card(
-            session,
-            username,
-            password,
-            qso,
-            dest_dir,
-            base_name,
-            log=log,
-            max_attempts=max_attempts,
-        )
-    except (requests.RequestException, OSError) as exc:
-        return False, sanitize_error(str(exc))
-
-
-def _write_failures(dest: Path, failed: list[tuple[str, QSO, str]], log: Logger) -> Optional[Path]:
-    if not failed:
-        return None
-    failures_file = dest / f"eqsl_failed_{date.today():%Y%m%d}.txt"
-    try:
-        failures_file.write_text(
-            "\n".join(name for name, _qso, _msg in failed) + "\n", encoding="utf-8"
-        )
-        log(f"  {len(failed)} card(s) still failing; list written to {failures_file}")
-        return failures_file
-    except OSError as exc:
-        log(f"  could not write failures list: {exc}")
-        return None
+    return (
+        1 if stats["conflicts"] or stats["errors"] or stats["invalid"] or stats["unreadable"] else 0
+    )
 
 
 def main() -> int:
@@ -456,149 +450,58 @@ def main() -> int:
         username, password, qth = resolve_credentials(args)
 
         session = make_session()
+        options = DownloadOptions(
+            force=args.force,
+            only_missing=args.only_missing,
+            dry_run=args.dry_run,
+            retries=args.retries,
+            delay=args.delay,
+            workers=args.workers,
+        )
+        progress = DownloadProgress(enabled=not args.quiet)
 
-        log(f"[1/4] Downloading ADIF ({args.from_date} .. {args.to_date})")
-        bar = ProgressBar(3, enabled=not args.quiet)
         try:
-            adif_text = fetch_inbox_adif(
+            result = run_download(
                 session,
                 username,
                 password,
                 qth,
                 args.from_date,
                 args.to_date,
-                progress=lambda d, t, s: bar.update(d, s),
+                dest,
+                options,
+                log=log,
+                progress=progress,
             )
         except EQSLNoQSOError:
-            bar.finish("no QSOs")
+            progress.finish()
             log.summary("Nothing to download: no QSOs found for the selected date range.")
             return 0
-        except (requests.RequestException, EQSLError) as exc:
-            bar.finish("error")
+        except (requests.RequestException, EQSLError, OSError) as exc:
+            progress.finish()
             print(sanitize_error(str(exc)), file=sys.stderr)
             return 1
-        bar.finish()
-
-        log("[2/4] Parsing ADIF ...")
-        qsos = parse_adif(adif_text)
-        log(f"  records parsed: {len(qsos)}")
-
-        if not qsos:
-            log.summary("Nothing to download.")
-            return 0
-
-        by_name, collisions = build_by_name(qsos, username)
-        total = len(by_name)
-        log(f"  unique files: {total}")
-        if collisions:
-            log(
-                f"  WARNING: {len(collisions)} filename collision(s) "
-                "(same call/date/band/mode/minute); keeping one card per name"
-            )
-            for name in sorted(collisions):
-                log(f"    collision: {name}")
-
-        if args.force:
-            log(f"[3/4] Force mode: skipping local scan; re-downloading {total} card(s)")
-            skipped = corrupt = missing = 0
-            to_fetch = list(by_name.items())
-        else:
-            log(f"[3/4] Scanning local folder ({dest.name}/) ...")
-            log(f"  validating images (JPEG/PNG, {args.workers} processes) ...")
-            scan_bar = ProgressBar(total, enabled=not args.quiet)
-            (
-                skipped,
-                corrupt,
-                missing,
-                to_fetch,
-                _corrupt_names,
-                missing_names,
-            ) = scan_local_qsos(
-                by_name,
-                dest,
-                args.workers,
-                progress=lambda d, t, s: scan_bar.update(d, s),
-            )
-            scan_bar.finish(f"ok={skipped} corrupt={corrupt} missing={missing}")
-            if args.only_missing:
-                missing_set = set(missing_names)
-                to_fetch = [(n, q) for (n, q) in to_fetch if n in missing_set]
-            log(
-                f"  summary — valid: {skipped} | corrupt: {corrupt} | "
-                f"missing: {missing} | to download: {len(to_fetch)}"
-            )
+        progress.finish()
 
         if args.dry_run:
-            log("[dry-run] Nothing will be downloaded.")
-            for name, _qso in to_fetch:
-                log(f"  pending: {name}")
-            log.summary(f"[dry-run] pending={len(to_fetch)} total_unique={total}")
+            log.summary(f"[dry-run] pending={result.pending} total_unique={result.total}")
             return 0
-
-        pending = len(to_fetch)
-        downloaded = 0
-        failed_items: list[tuple[str, QSO, str]] = []
-
-        if pending == 0:
-            log("[4/4] Nothing pending to download.")
+        if result.cancelled:
             log.summary(
-                f"Done. downloaded=0 skipped={skipped} corrupt={corrupt} "
-                f"failed=0 total_unique={total}"
+                f"Cancelled. downloaded={result.downloaded} pending={result.pending} "
+                f"skipped={result.skipped} corrupt_found={result.corrupt} "
+                f"failed={result.failed_count} total_unique={result.total}"
             )
-            return 0
-
-        log(f"[4/4] Downloading pending cards ({pending}) ...")
-        dl_bar = ProgressBar(pending, enabled=not args.quiet)
-
-        for i, (name, qso) in enumerate(to_fetch, start=1):
-            left = pending - i
-            eta = format_eta(left, args.delay) if left else "0s"
-            dl_bar.update(i - 1, f"ETA {eta} | {name}")
-            ok, msg = _download_one(session, username, password, qso, dest, name, log, args.retries)
-            if ok:
-                downloaded += 1
-            else:
-                failed_items.append((name, qso, msg))
-                dl_bar.note(f"FAILED {name}: {msg}")
-            dl_bar.update(
-                i,
-                f"ok={downloaded} fail={len(failed_items)} "
-                f"ETA {format_eta(pending - i, args.delay)} | {name}",
-            )
-            if i < pending:
-                time.sleep(args.delay)
-        dl_bar.finish(f"ok={downloaded} fail={len(failed_items)}")
-
-        if failed_items:
-            # Keep the same spacing between the last attempt and the retry pass.
-            if args.delay:
-                time.sleep(args.delay)
-            log(f"Retrying {len(failed_items)} failed download(s) ...")
-            retry_bar = ProgressBar(len(failed_items), enabled=not args.quiet)
-            still_failed: list[tuple[str, QSO, str]] = []
-            for i, (name, qso, _msg) in enumerate(failed_items, start=1):
-                retry_bar.update(i - 1, f"retry | {name}")
-                ok, msg = _download_one(
-                    session, username, password, qso, dest, name, log, args.retries
-                )
-                if ok:
-                    downloaded += 1
-                else:
-                    still_failed.append((name, qso, msg))
-                    retry_bar.note(f"FAILED (retry) {name}: {msg}")
-                retry_bar.update(i, f"ok={downloaded} fail={len(still_failed)} | {name}")
-                if i < len(failed_items):
-                    time.sleep(args.delay)
-            retry_bar.finish(f"ok={downloaded} fail={len(still_failed)}")
-            failed_items = still_failed
-
-        failed = len(failed_items)
-        _write_failures(dest, failed_items, log)
-        log.summary(
-            f"Done. downloaded={downloaded} skipped={skipped} "
-            f"corrupt_found={corrupt} failed={failed} total_unique={total}"
+            return 1
+        failures_error = (
+            f" failures_error={result.failures_error!r}" if result.failures_error else ""
         )
-        return 1 if failed else 0
+        log.summary(
+            f"Done. downloaded={result.downloaded} skipped={result.skipped} "
+            f"corrupt_found={result.corrupt} failed={result.failed_count} "
+            f"total_unique={result.total}{failures_error}"
+        )
+        return 1 if result.failed_count else 0
     finally:
         log.close()
 

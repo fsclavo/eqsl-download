@@ -6,10 +6,10 @@ import os
 import sys
 
 import pytest
-import requests
 
 tk = pytest.importorskip("tkinter")
 
+import eqsl_core  # noqa: E402  (import after the tkinter guard)
 import eqsl_gui  # noqa: E402  (import after the tkinter guard)
 
 pytestmark = pytest.mark.gui
@@ -67,6 +67,23 @@ def test_gui_resolves_year_and_range():
             eqsl_gui.date(2024, 1, 1),
             eqsl_gui.date(2024, 6, 30),
         )
+    finally:
+        root.destroy()
+
+
+def test_gui_rejects_year_zero(monkeypatch):
+    _require_display()
+    root = tk.Tk()
+    errors = []
+    monkeypatch.setattr(
+        eqsl_gui.messagebox, "showerror", lambda *args, **kwargs: errors.append(args)
+    )
+    try:
+        app = eqsl_gui.EQSLCardGUI(root)
+        app.date_mode_var.set("year")
+        app.year_var.set("0000")
+        assert app._resolve_dates() is None
+        assert errors
     finally:
         root.destroy()
 
@@ -169,6 +186,34 @@ def test_format_summary_download_and_validate():
     no_qso = eqsl_gui.format_summary({"kind": "no_qso", "dest": "/tmp/x"})
     assert "No QSOs" in no_qso
 
+    validate_cancelled = eqsl_gui.format_summary(
+        {
+            "kind": "validate",
+            "ok": 1,
+            "corrupt": 0,
+            "total": 3,
+            "cancelled": True,
+            "dest": "/tmp/x",
+        }
+    )
+    assert "cancelled" in validate_cancelled.lower()
+
+    cancelled = eqsl_gui.format_summary(
+        {
+            "kind": "download",
+            "downloaded": 1,
+            "skipped": 0,
+            "corrupt": 0,
+            "failed": 0,
+            "pending": 2,
+            "total": 3,
+            "cancelled": True,
+            "dest": "/tmp/x",
+        }
+    )
+    assert "cancelled" in cancelled.lower()
+    assert "Pending: 2" in cancelled
+
 
 # ---------------------------------------------------------------- GUI workers
 ADIF = (
@@ -195,16 +240,6 @@ def _drain(app):
     while not app.msg_queue.empty():
         messages.append(app.msg_queue.get_nowait())
     return messages
-
-
-def _fake_scan_all_missing(monkeypatch):
-    def fake_scan(by_name, dest, workers, progress=None):
-        items = list(by_name.items())
-        if progress:
-            progress(len(items), len(items), "missing")
-        return 0, 0, len(items), items, [], [name for name, _ in items]
-
-    monkeypatch.setattr(eqsl_gui, "scan_local_qsos", fake_scan)
 
 
 def _fake_session(monkeypatch):
@@ -264,25 +299,17 @@ def test_on_cancel_sets_event(gui_app):
     assert app.cancel_event.is_set()
 
 
-def test_interruptible_sleep(gui_app):
-    app, _root = gui_app
-    assert app._interruptible_sleep(0.01) is True
-    app.cancel_event.set()
-    assert app._interruptible_sleep(5) is False
-
-
 def test_download_worker_success(monkeypatch, gui_app, tmp_path, jpeg_bytes):
     app, _root = gui_app
     _fake_session(monkeypatch)
-    _fake_scan_all_missing(monkeypatch)
     monkeypatch.setattr(eqsl_gui, "GET_DELAY_SEC", 0)
-    monkeypatch.setattr(eqsl_gui, "fetch_inbox_adif", lambda *a, **k: ADIF)
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", lambda *a, **k: ADIF)
 
     def fake_download(session, u, p, qso, dest_dir, base, log=None, **kwargs):
         (dest_dir / (base + ".jpg")).write_bytes(jpeg_bytes)
         return True, "ok"
 
-    monkeypatch.setattr(eqsl_gui, "download_card", fake_download)
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
 
     app._download_worker(
         "LU1ABC",
@@ -302,7 +329,7 @@ def test_download_worker_success(monkeypatch, gui_app, tmp_path, jpeg_bytes):
 def test_download_worker_cancelled(monkeypatch, gui_app, tmp_path):
     app, _root = gui_app
     _fake_session(monkeypatch)
-    monkeypatch.setattr(eqsl_gui, "fetch_inbox_adif", lambda *a, **k: ADIF)
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", lambda *a, **k: ADIF)
     app.cancel_event.set()
 
     app._download_worker(
@@ -313,7 +340,8 @@ def test_download_worker_cancelled(monkeypatch, gui_app, tmp_path):
         tmp_path,
     )
     done = [m for m in _drain(app) if m[0] == "done"]
-    assert done and done[-1][1] == "Cancelled."
+    assert done and done[-1][1].startswith("Cancelled")
+    assert done[-1][2]["cancelled"] is True
 
 
 def test_download_worker_auth_error(monkeypatch, gui_app, tmp_path):
@@ -323,7 +351,7 @@ def test_download_worker_auth_error(monkeypatch, gui_app, tmp_path):
     def boom(*a, **k):
         raise eqsl_gui.EQSLError("Login failed: bad credentials")
 
-    monkeypatch.setattr(eqsl_gui, "fetch_inbox_adif", boom)
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", boom)
 
     app._download_worker(
         "LU1ABC",
@@ -339,7 +367,7 @@ def test_download_worker_auth_error(monkeypatch, gui_app, tmp_path):
 def test_download_worker_no_qsos(monkeypatch, gui_app, tmp_path):
     app, _root = gui_app
     _fake_session(monkeypatch)
-    monkeypatch.setattr(eqsl_gui, "fetch_inbox_adif", lambda *a, **k: "<EOH>\n")
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", lambda *a, **k: "<EOH>\n")
 
     app._download_worker(
         "LU1ABC",
@@ -359,7 +387,7 @@ def test_download_worker_no_qso_exception_is_success(monkeypatch, gui_app, tmp_p
     def no_qsos(*args, **kwargs):
         raise eqsl_gui.EQSLNoQSOError("No QSOs were found")
 
-    monkeypatch.setattr(eqsl_gui, "fetch_inbox_adif", no_qsos)
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", no_qsos)
 
     app._download_worker(
         "LU1ABC",
@@ -375,48 +403,12 @@ def test_download_worker_no_qso_exception_is_success(monkeypatch, gui_app, tmp_p
     assert done[-1][2]["dest"] == str(tmp_path)
 
 
-def test_download_pass_redacts_credentials(monkeypatch, gui_app, tmp_path):
-    app, _root = gui_app
-
-    def boom(*args, **kwargs):
-        raise requests.RequestException(
-            "connection failed: https://www.eqsl.cc/qslcard/GeteQSL.cfm"
-            "?Username=LU1ABC&Password=SUPERSECRET"
-        )
-
-    monkeypatch.setattr(eqsl_gui, "download_card", boom)
-    qso = eqsl_gui.QSO("W1AW", "20240101", "1200", "20m", "FT8")
-    downloaded, failed = app._download_pass(
-        object(), "LU1ABC", "SUPERSECRET", [("card", qso)], tmp_path
-    )
-
-    assert downloaded == 0
-    assert failed
-    assert "SUPERSECRET" not in failed[0][2]
-    assert "Password=***" in failed[0][2]
-
-
-def test_download_pass_survives_oserror(monkeypatch, gui_app, tmp_path):
-    app, _root = gui_app
-
-    def boom(*args, **kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(eqsl_gui, "download_card", boom)
-    qso = eqsl_gui.QSO("W1AW", "20240101", "1200", "20m", "FT8")
-    downloaded, failed = app._download_pass(object(), "LU1ABC", "pw", [("card", qso)], tmp_path)
-
-    assert downloaded == 0
-    assert failed and "disk full" in failed[0][2]
-
-
 def test_download_worker_retries_and_writes_failures(monkeypatch, gui_app, tmp_path):
     app, _root = gui_app
     _fake_session(monkeypatch)
-    _fake_scan_all_missing(monkeypatch)
     monkeypatch.setattr(eqsl_gui, "GET_DELAY_SEC", 0)
-    monkeypatch.setattr(eqsl_gui, "fetch_inbox_adif", lambda *a, **k: ADIF)
-    monkeypatch.setattr(eqsl_gui, "download_card", lambda *a, **k: (False, "boom"))
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", lambda *a, **k: ADIF)
+    monkeypatch.setattr(eqsl_core, "download_card", lambda *a, **k: (False, "boom"))
 
     app._download_worker(
         "LU1ABC",
@@ -436,7 +428,9 @@ def test_validate_worker_counts(monkeypatch, gui_app, tmp_path):
         eqsl_gui, "list_local_images", lambda dest, d_from, d_to: [tmp_path / "a.jpg"]
     )
     monkeypatch.setattr(
-        eqsl_gui, "validate_local_paths", lambda paths, workers, progress=None: (1, 1, ["b.jpg"])
+        eqsl_gui,
+        "validate_local_paths",
+        lambda paths, workers, progress=None, should_cancel=None: (1, 1, ["b.jpg"]),
     )
     app._validate_worker(tmp_path, (eqsl_gui.date(2024, 1, 1), eqsl_gui.date(2024, 12, 31)))
     done = [m for m in _drain(app) if m[0] == "done"]
@@ -488,7 +482,9 @@ def test_validate_worker_logs_extension_mismatch(monkeypatch, gui_app, tmp_path,
     path.write_bytes(jpeg_bytes)
     monkeypatch.setattr(eqsl_gui, "list_local_images", lambda dest, d_from, d_to: [path])
     monkeypatch.setattr(
-        eqsl_gui, "validate_local_paths", lambda paths, workers, progress=None: (1, 0, [])
+        eqsl_gui,
+        "validate_local_paths",
+        lambda paths, workers, progress=None, should_cancel=None: (1, 0, []),
     )
     app._validate_worker(tmp_path, (eqsl_gui.date(2024, 1, 1), eqsl_gui.date(2024, 12, 31)))
     messages = _drain(app)

@@ -162,6 +162,61 @@ def test_download_card_success(requests_mock, tmp_path, png_bytes):
     assert not (tmp_path / "card.jpg").exists()
 
 
+def test_fetch_inbox_http_error_redacts_credentials(requests_mock):
+    requests_mock.get(DOWNLOAD_INBOX, status_code=500)
+
+    with pytest.raises(requests.HTTPError) as excinfo:
+        fetch_inbox_adif(
+            make_session(), "user", "SUPERSECRET", "", date(2024, 1, 1), date(2024, 12, 31)
+        )
+
+    message = str(excinfo.value)
+    assert "SUPERSECRET" not in message
+    assert "Password=***" in message
+
+
+def test_download_card_http_error_redacts_credentials(requests_mock, tmp_path):
+    requests_mock.get(GET_EQSL, status_code=500)
+    qso = QSO("W1AW", "20240315", "1423", "20m", "FT8")
+
+    with pytest.raises(requests.HTTPError) as excinfo:
+        download_card(make_session(), "user", "SUPERSECRET", qso, tmp_path, "card")
+
+    message = str(excinfo.value)
+    assert "SUPERSECRET" not in message
+    assert "Password=***" in message
+
+
+def test_archive_other_variants_reports_oserror(tmp_path, monkeypatch):
+    old = tmp_path / "card.jpg"
+    old.write_bytes(b"legacy")
+
+    def boom(*args, **kwargs):
+        raise OSError("locked")
+
+    monkeypatch.setattr(eqsl_core.os, "replace", boom)
+
+    archived = eqsl_core.archive_other_variants(tmp_path, "card", tmp_path / "card.png")
+
+    assert archived == []
+    assert old.exists()
+
+
+def test_download_card_archives_previous_extension(requests_mock, tmp_path, png_bytes):
+    old = tmp_path / "card.jpg"
+    old.write_bytes(b"legacy")
+    requests_mock.get(GET_EQSL, text=f'<html><img src="{IMG_URL}"></html>')
+    requests_mock.get(IMG_URL, content=png_bytes)
+
+    qso = QSO("W1AW", "20240315", "1423", "20m", "FT8")
+    ok, _ = download_card(make_session(), "user", "pass", qso, tmp_path, "card")
+
+    assert ok is True
+    assert (tmp_path / "card.png").exists()
+    assert not old.exists()
+    assert (tmp_path / "card.jpg.bak").read_bytes() == b"legacy"
+
+
 def test_download_card_creates_missing_destination(requests_mock, tmp_path, png_bytes):
     requests_mock.get(GET_EQSL, text=f'<html><img src="{IMG_URL}"></html>')
     requests_mock.get(IMG_URL, content=png_bytes)

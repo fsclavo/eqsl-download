@@ -8,8 +8,9 @@ from datetime import date
 import pytest
 import requests
 
+import eqsl_core
 import eqsl_download
-from eqsl_core import QSO, eqsl_date, format_eta, sanitize_error
+from eqsl_core import QSO, eqsl_date, format_eta, sanitize_error, write_failures
 
 
 def test_eqsl_date():
@@ -97,26 +98,28 @@ def test_prompt_requires_password(monkeypatch):
 
 
 def test_write_failures_empty(tmp_path):
-    log = eqsl_download.Logger(None)
-    assert eqsl_download._write_failures(tmp_path, [], log) is None
+    assert write_failures(tmp_path, []) == (None, None)
 
 
 def test_write_failures_lists_names(tmp_path):
-    log = eqsl_download.Logger(None)
     qso = QSO("W1AW", "20240101", "1200", "20m", "FT8")
-    out = eqsl_download._write_failures(tmp_path, [("a.jpg", qso, "err")], log)
+    out, error = write_failures(tmp_path, [("a.jpg", qso, "err")])
+    assert error is None
     assert out is not None
     assert "a.jpg" in out.read_text(encoding="utf-8")
 
 
 def test_write_failures_handles_oserror(tmp_path):
-    from datetime import date
-
-    log = eqsl_download.Logger(None)
     qso = QSO("W1AW", "20240101", "1200", "20m", "FT8")
     target = tmp_path / f"eqsl_failed_{date.today():%Y%m%d}.txt"
     target.mkdir()
-    assert eqsl_download._write_failures(tmp_path, [("a.jpg", qso, "err")], log) is None
+    out, error = write_failures(tmp_path, [("a.jpg", qso, "err")])
+    assert out is None
+    assert error
+
+
+def _download_one(*args):
+    return eqsl_core._download_one(*args, max_attempts=2)
 
 
 def test_download_one_passes_dest_dir_and_base(monkeypatch, tmp_path):
@@ -126,15 +129,15 @@ def test_download_one_passes_dest_dir_and_base(monkeypatch, tmp_path):
         captured["args"] = (dest_dir, base)
         return True, "ok"
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
-    ok, msg = eqsl_download._download_one(
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
+    ok, msg = _download_one(
         None,
         "u",
         "p",
         QSO("W1AW", "20240101", "1200", "20m", "FT8"),
         tmp_path,
         "base",
-        eqsl_download.Logger(None),
+        None,
     )
     assert (ok, msg) == (True, "ok")
     assert captured["args"] == (tmp_path, "base")
@@ -144,15 +147,15 @@ def test_download_one_wraps_request_exception(monkeypatch, tmp_path):
     def fake_download(*a, **k):
         raise requests.RequestException("boom")
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
-    ok, msg = eqsl_download._download_one(
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
+    ok, msg = _download_one(
         None,
         "u",
         "p",
         QSO("W1AW", "20240101", "1200", "20m", "FT8"),
         tmp_path,
         "x",
-        eqsl_download.Logger(None),
+        None,
     )
     assert ok is False
     assert "boom" in msg
@@ -162,15 +165,15 @@ def test_download_one_wraps_oserror(monkeypatch, tmp_path):
     def fake_download(*a, **k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
-    ok, msg = eqsl_download._download_one(
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
+    ok, msg = _download_one(
         None,
         "u",
         "p",
         QSO("W1AW", "20240101", "1200", "20m", "FT8"),
         tmp_path,
         "x",
-        eqsl_download.Logger(None),
+        None,
     )
     assert ok is False
     assert "disk full" in msg
@@ -183,15 +186,15 @@ def test_download_one_redacts_credentials(monkeypatch, tmp_path):
             "?Username=LU1ABC&Password=SUPERSECRET"
         )
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
-    ok, msg = eqsl_download._download_one(
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
+    ok, msg = _download_one(
         None,
         "u",
         "p",
         QSO("W1AW", "20240101", "1200", "20m", "FT8"),
         tmp_path,
         "x",
-        eqsl_download.Logger(None),
+        None,
     )
     assert ok is False
     assert "SUPERSECRET" not in msg

@@ -42,6 +42,8 @@ The window asks for your callsign, password, optional QTH nickname, a date
 range (whole year or a custom range), and the destination folder. It shows a
 progress bar and a live log, and can run a local **validation** pass (honouring
 the selected date range) or **normalize image extensions** without logging in.
+**Stop** cancels after the current step and reports how many cards are still
+pending; a cancelled run is never presented as a completed download.
 Callsign, QTH, folder, date mode
 and window geometry are remembered between runs in a per-user config file
 (`~/.config/eQSL-Card-Downloader/config.json` on Linux,
@@ -99,10 +101,10 @@ On download runs you will be prompted for:
 | `--to YYYY-MM-DD` | End QSO date |
 | `--dest DIR` | Destination folder (created for download runs if missing; default: script directory, or current directory in frozen builds) |
 | `--validate-only` | Structural image check of local images (`.jpg`, `.jpeg`, `.png`) |
-| `--dry-run` | Fetch the ADIF and list pending cards without downloading |
+| `--dry-run` | Fetch the ADIF and list pending cards without downloading (or preview `--normalize-extensions`) |
 | `--force` | Re-download every card, ignoring valid files already on disk |
 | `--only-missing` | Download only absent cards (leave corrupt files untouched) |
-| `--normalize-extensions` | Rename cards so the extension matches the real image format (preview with `--dry-run`) |
+| `--normalize-extensions` | Rename cards so the extension matches the real image format, folder-wide (preview with `--dry-run`) |
 | `--log-file PATH` | Append a timestamped log of the run to `PATH` |
 | `--workers N` | Processes for local image validation (default: `min(8, CPU)`) |
 | `--callsign CALL` | eQSL callsign (default: prompt); required with `--password-stdin` |
@@ -118,6 +120,9 @@ Rules:
 - Use either `--year` **or** `--from`/`--to`, not both.
 - Download mode requires a date range.
 - `--validate-only` may omit dates (scans every supported image in the folder).
+- `--validate-only` and `--normalize-extensions` are mutually exclusive.
+- `--force` and `--only-missing` only apply to download runs.
+- `--normalize-extensions` is folder-wide: it does not accept a date range.
 
 Non-interactive example (e.g. cron; keep the secret out of the command line):
 
@@ -127,12 +132,21 @@ printf '%s\n' "$EQSL_PASSWORD" | python3 eqsl_download.py --year 2024 \
 ```
 
 Exit codes: `0` on success (including “no QSOs found”); `1` if any download
-failed, or if `--validate-only` found corrupt files.
+failed, if `--validate-only` found corrupt files, or if
+`--normalize-extensions` found conflicts, invalid/unreadable files or rename
+errors.
 
 After the main pass, failed downloads are retried once; anything still failing
-is written to `eqsl_failed_YYYYMMDD.txt` in the destination folder. Filenames
-have minute precision, so two QSOs that share call/date/band/mode/minute map to
-the same file — the tool keeps one card and prints a collision warning.
+is written to `eqsl_failed_YYYYMMDD.txt` in the destination folder. If a run is
+cancelled, no failure list is written: the pending cards are reported instead.
+Filenames have minute precision, so two QSOs that share
+call/date/band/mode/minute map to the same file — the tool keeps one card and
+prints a collision warning.
+
+When a re-download changes the real image extension (for example a legacy
+`.jpg` that now arrives as `.png`), the previous variant is renamed to
+`<name>.bak` so the folder keeps one active card per QSO without deleting the
+old file.
 
 ## Pipeline (download mode)
 

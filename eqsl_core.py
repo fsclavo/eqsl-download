@@ -16,7 +16,7 @@ import sys
 import time
 import zlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from html import unescape
 from pathlib import Path
@@ -52,6 +52,9 @@ MP_CONTEXT = multiprocessing.get_context("spawn")
 LogFn = Callable[[str], None]
 # progress(done, total, text); total == 0 means "unknown / indeterminate".
 ProgressFn = Callable[[int, int, str], None]
+# download_progress(stage, done, total, text); stage is fetch|scan|download|retry.
+DownloadProgressFn = Callable[[str, int, int, str], None]
+ShouldCancelFn = Callable[[], bool]
 
 ADIF_TAG_RE = re.compile(
     r"<([A-Z0-9_]+)(?::(\d+)(?::[A-Z])?)?>([^<]*)",
@@ -135,6 +138,19 @@ def sanitize_error(message: str) -> str:
     return _SECRET_QUERY_RE.sub(lambda match: f"{match.group(1)}=***", message)
 
 
+def _raise_for_status(response: requests.Response) -> None:
+    """``response.raise_for_status()`` with credential-like URL values redacted.
+
+    The HTTP exception type is preserved so callers can still distinguish
+    network/HTTP failures from filesystem errors.
+    """
+    try:
+        response.raise_for_status()
+    except requests.HTTPError as exc:
+        exc.args = (sanitize_error(str(exc)),)
+        raise
+
+
 def _resolve_adif_url(page_url: str, link: str) -> str:
     """Resolve eQSL's ADIF link, normalising HTML entities and backslashes."""
     link = unescape(link).strip().replace("\\", "/")
@@ -188,6 +204,65 @@ class QSO:
     def filename(self, mycall: str) -> str:
         """Legacy helper; the real extension depends on the downloaded bytes."""
         return self.base_name(mycall) + ".jpg"
+
+
+@dataclass(frozen=True)
+class DownloadOptions:
+    """Options for one download run (shared by CLI and GUI)."""
+
+    force: bool = False
+    only_missing: bool = False
+    dry_run: bool = False
+    retries: int = 2
+    delay: float = float(GET_DELAY_SEC)
+    workers: int = DEFAULT_SCAN_WORKERS
+
+    def __post_init__(self) -> None:
+        if self.retries < 1:
+            raise ValueError("retries must be >= 1")
+        if self.delay < 0:
+            raise ValueError("delay must be >= 0")
+        if self.workers < 1:
+            raise ValueError("workers must be >= 1")
+        if self.force and self.only_missing:
+            raise ValueError("force and only_missing are mutually exclusive")
+
+
+@dataclass
+class DownloadResult:
+    """Outcome of a download run, shared by CLI and GUI."""
+
+    downloaded: int = 0
+    skipped: int = 0
+    corrupt: int = 0
+    missing: int = 0
+    failed: list[tuple[str, QSO, str]] = field(default_factory=list)
+    total: int = 0
+    pending: int = 0
+    cancelled: bool = False
+    failures_file: Optional[Path] = None
+    failures_error: Optional[str] = None
+
+    @property
+    def failed_count(self) -> int:
+        return len(self.failed)
+
+    def as_summary(self, dest: Path) -> dict:
+        """Summary dictionary consumed by the GUI (and available to other callers)."""
+        return {
+            "kind": "download",
+            "downloaded": self.downloaded,
+            "skipped": self.skipped,
+            "corrupt": self.corrupt,
+            "missing": self.missing,
+            "failed": self.failed_count,
+            "total": self.total,
+            "pending": self.pending,
+            "cancelled": self.cancelled,
+            "failures_file": str(self.failures_file) if self.failures_file else "",
+            "failures_error": self.failures_error or "",
+            "dest": str(dest),
+        }
 
 
 def sanitize_call(call: str) -> str:
@@ -399,6 +474,34 @@ def existing_image_paths(dest_dir: Path, base_name: str) -> list[Path]:
     return paths
 
 
+def archive_other_variants(
+    dest_dir: Path,
+    base_name: str,
+    keep: Path,
+    log: Optional[LogFn] = None,
+) -> list[Path]:
+    """Archive other supported-extension variants of the same card.
+
+    A card re-downloaded with a different real extension (for example a legacy
+    ``.jpg`` that now arrives as ``.png``) would otherwise leave two files for
+    the same QSO. Variants are renamed to ``<name>.bak`` instead of deleted so
+    the user can recover them if needed.
+    """
+    archived: list[Path] = []
+    for old in existing_image_paths(dest_dir, base_name):
+        if old == keep:
+            continue
+        backup = old.with_name(old.name + ".bak")
+        try:
+            os.replace(old, backup)
+        except OSError as exc:
+            _log(log, f"  warning: could not archive {old.name}: {exc}")
+            continue
+        archived.append(old)
+        _log(log, f"  archived previous variant {old.name} -> {backup.name}")
+    return archived
+
+
 def classify_local_file(name: str, qso: QSO, dest_dir: Path) -> tuple[str, str, QSO]:
     """Return (status, base_name, qso) where status is ok|corrupt|missing.
 
@@ -417,7 +520,7 @@ def classify_local_file(name: str, qso: QSO, dest_dir: Path) -> tuple[str, str, 
     return "corrupt", base, qso
 
 
-def parse_adif(text: str) -> list[QSO]:
+def parse_adif(text: str, log: Optional[LogFn] = None) -> list[QSO]:
     """Minimal ADIF body parser into QSO records."""
     upper = text.upper()
     eoh = upper.find("<EOH>")
@@ -425,6 +528,7 @@ def parse_adif(text: str) -> list[QSO]:
 
     records: list[QSO] = []
     current: dict[str, str] = {}
+    skipped = 0
 
     for match in ADIF_TAG_RE.finditer(body):
         tag = match.group(1).upper()
@@ -444,10 +548,14 @@ def parse_adif(text: str) -> list[QSO]:
                         submode=current.get("SUBMODE", "").strip(),
                     )
                 )
+            elif current:
+                skipped += 1
             current = {}
         else:
             current[tag] = value
 
+    if skipped:
+        _log(log, f"  warning: skipped {skipped} incomplete ADIF record(s)")
     return records
 
 
@@ -514,9 +622,12 @@ def normalize_extensions(
     stats = {
         "checked": 0,
         "renamed": 0,
+        "would_rename": 0,
         "ok": 0,
         "conflicts": 0,
         "unsupported": 0,
+        "invalid": 0,
+        "unreadable": 0,
         "errors": 0,
     }
     paths = sorted(path for ext in IMAGE_EXTENSIONS for path in dest_dir.glob("*" + ext))
@@ -526,7 +637,9 @@ def normalize_extensions(
         stats["checked"] += 1
         try:
             data = path.read_bytes()
-        except OSError:
+        except OSError as exc:
+            stats["unreadable"] += 1
+            _log(log, f"  unreadable {path.name}: {exc}")
             continue
 
         kind = detect_image_kind(data)
@@ -534,10 +647,13 @@ def normalize_extensions(
         if want is None:
             stats["unsupported"] += 1
             continue
+        if not _is_valid_image_bytes(data):
+            # A known signature is not enough: the content must validate.
+            stats["invalid"] += 1
+            _log(log, f"  invalid image content: {path.name}")
+            continue
         if path.suffix.lower() in ALLOWED_EXT_BY_KIND.get(kind, ()):
             stats["ok"] += 1
-            continue
-        if not _is_valid_image_bytes(data):
             continue
 
         base = path.name[: -len(path.suffix)]
@@ -547,6 +663,7 @@ def normalize_extensions(
             _log(log, f"  conflict: {path.name} (target {target.name} exists)")
             continue
         if dry_run:
+            stats["would_rename"] += 1
             _log(log, f"  would rename {path.name} -> {target.name}")
             continue
         try:
@@ -564,6 +681,7 @@ def validate_local_paths(
     paths: list[Path],
     workers: int,
     progress: Optional[ProgressFn] = None,
+    should_cancel: Optional[ShouldCancelFn] = None,
 ) -> tuple[int, int, list[str]]:
     """Multiprocess image check of existing files. Returns ok, corrupt, names."""
     total = len(paths)
@@ -578,6 +696,10 @@ def validate_local_paths(
     with ProcessPoolExecutor(max_workers=workers, mp_context=MP_CONTEXT) as pool:
         futures = {pool.submit(is_valid_image, path): path for path in paths}
         for fut in as_completed(futures):
+            if should_cancel and should_cancel():
+                for pending in futures:
+                    pending.cancel()
+                break
             path = futures[fut]
             if fut.result():
                 ok += 1
@@ -588,7 +710,7 @@ def validate_local_paths(
             if progress and (done == total or done % 25 == 0):
                 progress(done, total, f"ok={ok} corrupt={corrupt}")
 
-    if progress:
+    if progress and done == total:
         progress(total, total, f"ok={ok} corrupt={corrupt}")
     return ok, corrupt, corrupt_names
 
@@ -610,6 +732,31 @@ def format_eta(remaining: int, delay_sec: float = GET_DELAY_SEC) -> str:
         return f"{mins}m {sec:02d}s"
     hours, mins = divmod(mins, 60)
     return f"{hours}h {mins:02d}m"
+
+
+def write_failures(
+    dest: Path,
+    failed: list[tuple[str, QSO, str]],
+    log: Optional[LogFn] = None,
+) -> tuple[Optional[Path], Optional[str]]:
+    """Write the failed-card list used to resume a run later.
+
+    Returns ``(path, error)``. ``path`` is ``None`` when there is nothing to
+    write; ``error`` is set when the file could not be written.
+    """
+    if not failed:
+        return None, None
+    failures_file = dest / f"eqsl_failed_{date.today():%Y%m%d}.txt"
+    try:
+        failures_file.write_text(
+            "\n".join(name for name, _qso, _msg in failed) + "\n", encoding="utf-8"
+        )
+    except OSError as exc:
+        message = f"could not write failures list: {exc}"
+        _log(log, f"  {message}")
+        return None, message
+    _log(log, f"  {len(failed)} card(s) still failing; list written to {failures_file}")
+    return failures_file, None
 
 
 def make_session() -> requests.Session:
@@ -658,7 +805,7 @@ def fetch_inbox_adif(
     if progress:
         progress(0, 3, "requesting list")
     r = session.get(DOWNLOAD_INBOX, params=params, timeout=120)
-    r.raise_for_status()
+    _raise_for_status(r)
     html = r.text
 
     if "Your ADIF log file has been built" not in html:
@@ -690,7 +837,7 @@ def fetch_inbox_adif(
     if progress:
         progress(2, 3, "downloading file")
     ar = session.get(adif_url, timeout=120)
-    ar.raise_for_status()
+    _raise_for_status(ar)
     size_kb = max(1, len(ar.content) // 1024)
     if progress:
         progress(3, 3, f"{size_kb} KB")
@@ -740,7 +887,7 @@ def download_card(
     attempts = max(1, int(max_attempts))
     for attempt in range(attempts):
         r = session.get(GET_EQSL, params=params, timeout=60)
-        r.raise_for_status()
+        _raise_for_status(r)
         html = r.text
 
         throttled = "Throttling invoked" in html
@@ -767,7 +914,7 @@ def download_card(
             return False, "No image URL in GeteQSL response"
 
         ir = session.get(img_url, timeout=60)
-        ir.raise_for_status()
+        _raise_for_status(ir)
         content = ir.content
         if not content or len(content) < 100:
             return False, "Image download too small / empty"
@@ -789,6 +936,8 @@ def download_card(
         except OSError:
             tmp.unlink(missing_ok=True)
             raise
+        # Keep one file per QSO when the server changes the real extension.
+        archive_other_variants(dest_dir, base_name, dest, log=log)
         return True, "ok"
 
     return False, f"Failed after {attempts} attempt(s)"
@@ -799,6 +948,7 @@ def scan_local_qsos(
     dest_dir: Path,
     workers: int,
     progress: Optional[ProgressFn] = None,
+    should_cancel: Optional[ShouldCancelFn] = None,
 ) -> tuple[int, int, int, list[tuple[str, QSO]], list[str], list[str]]:
     """Multiprocess local scan. Returns ok, corrupt, missing, to_fetch,
 
@@ -818,6 +968,10 @@ def scan_local_qsos(
             pool.submit(classify_local_file, name, qso, dest_dir) for name, qso in by_name.items()
         ]
         for fut in as_completed(futures):
+            if should_cancel and should_cancel():
+                for pending in futures:
+                    pending.cancel()
+                break
             status, name, qso = fut.result()
             if status == "ok":
                 skipped += 1
@@ -833,6 +987,280 @@ def scan_local_qsos(
             if progress and (done == total or done % 25 == 0):
                 progress(done, total, f"ok={skipped} corrupt={corrupt} missing={missing}")
 
-    if progress:
+    if progress and done == total:
         progress(total, total, f"ok={skipped} corrupt={corrupt} missing={missing}")
     return skipped, corrupt, missing, to_fetch, corrupt_names, missing_names
+
+
+def _sleep_with_cancel(seconds: float, should_cancel: Optional[ShouldCancelFn]) -> bool:
+    """Sleep, returning False when cancellation is requested before the end."""
+    if seconds <= 0:
+        return not (should_cancel and should_cancel())
+    end = time.monotonic() + seconds
+    while True:
+        if should_cancel and should_cancel():
+            return False
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(0.2, remaining))
+
+
+def _download_one(
+    session: requests.Session,
+    username: str,
+    password: str,
+    qso: QSO,
+    dest_dir: Path,
+    base_name: str,
+    log: Optional[LogFn],
+    max_attempts: int,
+) -> tuple[bool, str]:
+    """Call ``download_card`` and turn expected failures into a message."""
+    try:
+        return download_card(
+            session,
+            username,
+            password,
+            qso,
+            dest_dir,
+            base_name,
+            log=log,
+            max_attempts=max_attempts,
+        )
+    except (requests.RequestException, OSError, EQSLError) as exc:
+        return False, sanitize_error(str(exc))
+
+
+def _download_cards(
+    session: requests.Session,
+    username: str,
+    password: str,
+    items: list[tuple[str, QSO]],
+    dest_dir: Path,
+    options: DownloadOptions,
+    log: Optional[LogFn] = None,
+    progress: Optional[DownloadProgressFn] = None,
+    should_cancel: Optional[ShouldCancelFn] = None,
+    stage: str = "download",
+) -> tuple[int, list[tuple[str, QSO, str]], int]:
+    """Download one pass over ``items``.
+
+    Returns ``(downloaded, failed, attempted)``. ``attempted`` is lower than
+    ``len(items)`` only when cancellation interrupted the pass.
+    """
+    downloaded = 0
+    failed: list[tuple[str, QSO, str]] = []
+    total = len(items)
+    attempted = 0
+
+    for i, (name, qso) in enumerate(items, start=1):
+        if should_cancel and should_cancel():
+            break
+        attempted = i
+        if progress is not None:
+            eta = format_eta(total - i, options.delay) if total > i else "0s"
+            progress(stage, i - 1, total, f"ETA {eta} | {name}")
+
+        ok, message = _download_one(
+            session,
+            username,
+            password,
+            qso,
+            dest_dir,
+            name,
+            log,
+            options.retries,
+        )
+        if ok:
+            downloaded += 1
+        else:
+            failed.append((name, qso, message))
+            _log(log, f"  FAILED {name}: {message}")
+
+        if progress is not None:
+            eta = format_eta(total - i, options.delay) if total > i else "0s"
+            progress(
+                stage,
+                i,
+                total,
+                f"ok={downloaded} fail={len(failed)} ETA {eta} | {name}",
+            )
+        if i < total and not _sleep_with_cancel(options.delay, should_cancel):
+            break
+    return downloaded, failed, attempted
+
+
+def run_download(
+    session: requests.Session,
+    username: str,
+    password: str,
+    qth: str,
+    d_from: date,
+    d_to: date,
+    dest_dir: Path,
+    options: Optional[DownloadOptions] = None,
+    log: Optional[LogFn] = None,
+    progress: Optional[DownloadProgressFn] = None,
+    should_cancel: Optional[ShouldCancelFn] = None,
+) -> DownloadResult:
+    """Run the complete download pipeline once, from ADIF to failure list.
+
+    This is the single orchestration used by both the CLI and the GUI:
+
+    fetch ADIF -> parse -> scan local folder -> download -> retry -> failures.
+
+    ``should_cancel`` is polled between steps and during delays. When it
+    returns true, the result is marked ``cancelled`` and no failure list is
+    written. The low-level ``download_card`` is still available for callers
+    that need a single card.
+    """
+    options = options or DownloadOptions()
+    result = DownloadResult()
+    is_cancelled = should_cancel or (lambda: False)
+    if is_cancelled():
+        result.cancelled = True
+        return result
+
+    adif_text = fetch_inbox_adif(
+        session,
+        username,
+        password,
+        qth,
+        d_from,
+        d_to,
+        log=log,
+        progress=(
+            (lambda done, total, text: progress("fetch", done, total, text))
+            if progress is not None
+            else None
+        ),
+    )
+    if is_cancelled():
+        result.cancelled = True
+        return result
+
+    _log(log, "Parsing ADIF ...")
+    qsos = parse_adif(adif_text, log=log)
+    _log(log, f"  records parsed: {len(qsos)}")
+    if not qsos:
+        _log(log, "Nothing to download.")
+        return result
+
+    by_name, collisions = build_by_name(qsos, username)
+    result.total = len(by_name)
+    _log(log, f"  unique files: {result.total}")
+    if collisions:
+        _log(
+            log,
+            f"  WARNING: {len(collisions)} filename collision(s) "
+            "(same call/date/band/mode/minute); keeping one card per name",
+        )
+        for name in sorted(collisions):
+            _log(log, f"    collision: {name}")
+
+    if options.force:
+        _log(log, f"Force mode: skipping local scan; re-downloading {result.total} card(s)")
+        to_fetch = list(by_name.items())
+    else:
+        _log(log, f"Scanning local folder ({dest_dir.name}/) ...")
+        (
+            result.skipped,
+            result.corrupt,
+            result.missing,
+            to_fetch,
+            _corrupt_names,
+            missing_names,
+        ) = scan_local_qsos(
+            by_name,
+            dest_dir,
+            options.workers,
+            progress=(
+                (lambda done, total, text: progress("scan", done, total, text))
+                if progress is not None
+                else None
+            ),
+            should_cancel=should_cancel,
+        )
+        if is_cancelled():
+            result.cancelled = True
+            result.pending = max(
+                0,
+                result.total - result.skipped - result.corrupt - result.missing,
+            )
+            return result
+        if options.only_missing:
+            missing_set = set(missing_names)
+            to_fetch = [(name, qso) for name, qso in to_fetch if name in missing_set]
+        _log(
+            log,
+            f"  summary — valid: {result.skipped} | corrupt: {result.corrupt} | "
+            f"missing: {result.missing} | to download: {len(to_fetch)}",
+        )
+
+    if options.dry_run:
+        _log(log, "[dry-run] Nothing will be downloaded.")
+        for name, _qso in to_fetch:
+            _log(log, f"  pending: {name}")
+        result.pending = len(to_fetch)
+        _log(log, f"[dry-run] pending={len(to_fetch)} total_unique={result.total}")
+        return result
+
+    if not to_fetch:
+        _log(log, "Nothing pending to download.")
+        return result
+
+    pending = len(to_fetch)
+    _log(log, f"Downloading pending cards ({pending}) ...")
+    downloaded, failed, attempted = _download_cards(
+        session,
+        username,
+        password,
+        to_fetch,
+        dest_dir,
+        options,
+        log=log,
+        progress=progress,
+        should_cancel=should_cancel,
+    )
+    if is_cancelled() or attempted < pending:
+        result.downloaded = downloaded
+        result.failed = failed
+        result.cancelled = True
+        result.pending = max(0, pending - attempted)
+        return result
+
+    if failed:
+        if not _sleep_with_cancel(options.delay, should_cancel):
+            result.downloaded = downloaded
+            result.failed = failed
+            result.cancelled = True
+            return result
+        _log(log, f"Retrying {len(failed)} failed download(s) ...")
+        retry_items = [(name, qso) for name, qso, _msg in failed]
+        retry_downloaded, still_failed, retry_attempted = _download_cards(
+            session,
+            username,
+            password,
+            retry_items,
+            dest_dir,
+            options,
+            log=log,
+            progress=progress,
+            should_cancel=should_cancel,
+            stage="retry",
+        )
+        downloaded += retry_downloaded
+        if is_cancelled() or retry_attempted < len(retry_items):
+            # Items not retried remain in the failed list from the first pass.
+            result.downloaded = downloaded
+            result.failed = still_failed + failed[retry_attempted:]
+            result.cancelled = True
+            return result
+        failed = still_failed
+
+    result.downloaded = downloaded
+    result.failed = failed
+    if failed:
+        result.failures_file, result.failures_error = write_failures(dest_dir, failed, log=log)
+    return result

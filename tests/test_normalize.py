@@ -19,13 +19,14 @@ def test_renames_png_content_saved_as_jpg(tmp_path, png_bytes):
     assert (tmp_path / (BASE + ".png")).exists()
 
 
-def test_dry_run_does_not_rename(tmp_path, png_bytes):
+def test_dry_run_does_not_rename_but_counts_would_rename(tmp_path, png_bytes):
     original = tmp_path / (BASE + ".jpg")
     original.write_bytes(png_bytes)
 
     stats = normalize_extensions(tmp_path, dry_run=True)
 
     assert stats["renamed"] == 0
+    assert stats["would_rename"] == 1
     assert original.exists()
     assert not (tmp_path / (BASE + ".png")).exists()
 
@@ -73,6 +74,35 @@ def test_png_with_jpeg_content_is_renamed_to_jpg(tmp_path, jpeg_bytes):
     stats = normalize_extensions(tmp_path)
     assert stats["renamed"] == 1
     assert (tmp_path / (BASE + ".jpg")).exists()
+
+
+def test_corrupt_image_with_matching_extension_is_invalid_not_ok(tmp_path):
+    original = tmp_path / (BASE + ".jpg")
+    original.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 20)
+
+    stats = normalize_extensions(tmp_path)
+
+    assert stats["checked"] == 1
+    assert stats["invalid"] == 1
+    assert stats["ok"] == 0
+
+
+def test_unsupported_image_is_counted(tmp_path):
+    (tmp_path / (BASE + ".jpg")).write_bytes(b"GIF89a" + b"\x00" * 200)
+
+    stats = normalize_extensions(tmp_path)
+
+    assert stats["checked"] == 1
+    assert stats["unsupported"] == 1
+
+
+def test_unreadable_file_is_counted(tmp_path):
+    (tmp_path / (BASE + ".jpg")).mkdir()
+
+    stats = normalize_extensions(tmp_path)
+
+    assert stats["checked"] == 1
+    assert stats["unreadable"] == 1
 
 
 def test_replace_error_is_reported_not_fatal(tmp_path, png_bytes, monkeypatch):

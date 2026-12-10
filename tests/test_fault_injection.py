@@ -7,8 +7,7 @@ from pathlib import Path
 import pytest
 import requests
 
-import eqsl_download
-from eqsl_core import GET_EQSL, QSO, download_card, make_session
+from eqsl_core import GET_EQSL, QSO, _download_one, download_card, make_session
 
 IMG_URL = "https://www.eqsl.cc/qslcard/CFFileServlet/_cf_image/abc.png"
 QSO_UNDER_TEST = QSO("W1AW", "20240315", "1423", "20m", "FT8")
@@ -43,16 +42,19 @@ def test_card_request_network_faults_propagate(monkeypatch, tmp_path, fault):
 
 @pytest.mark.parametrize("fault", NETWORK_FAULTS)
 def test_download_one_wraps_network_faults(monkeypatch, tmp_path, fault):
-    monkeypatch.setattr(eqsl_download, "download_card", _raise_on_get(fault))
+    import eqsl_core
 
-    ok, message = eqsl_download._download_one(
+    monkeypatch.setattr(eqsl_core, "download_card", _raise_on_get(fault))
+
+    ok, message = _download_one(
         None,
         "u",
         "p",
         QSO_UNDER_TEST,
         tmp_path,
         "card",
-        eqsl_download.Logger(None),
+        None,
+        2,
     )
 
     assert ok is False

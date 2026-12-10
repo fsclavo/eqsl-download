@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import eqsl_core
 import eqsl_download
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -149,7 +150,7 @@ def _patch_download_run(monkeypatch, tmp_path, adif_text, *extra_argv):
         ],
     )
     monkeypatch.setattr(eqsl_download, "resolve_credentials", lambda args: ("LU1ABC", "pw", ""))
-    monkeypatch.setattr(eqsl_download, "fetch_inbox_adif", lambda *a, **k: adif_text)
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", lambda *a, **k: adif_text)
 
 
 def test_main_reports_fetch_error(monkeypatch, tmp_path, sample_adif):
@@ -158,7 +159,7 @@ def test_main_reports_fetch_error(monkeypatch, tmp_path, sample_adif):
     def boom(*args, **kwargs):
         raise eqsl_download.EQSLError("server said no")
 
-    monkeypatch.setattr(eqsl_download, "fetch_inbox_adif", boom)
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", boom)
     assert eqsl_download.main() == 1
 
 
@@ -173,7 +174,7 @@ def test_main_treats_no_qsos_as_success(monkeypatch, tmp_path, sample_adif, caps
     def no_qsos(*args, **kwargs):
         raise eqsl_download.EQSLNoQSOError("No QSOs were found")
 
-    monkeypatch.setattr(eqsl_download, "fetch_inbox_adif", no_qsos)
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", no_qsos)
     assert eqsl_download.main() == 0
     assert "Nothing to download" in capsys.readouterr().out
     assert not list(tmp_path.glob("eqsl_failed_*.txt"))
@@ -204,14 +205,14 @@ def test_dry_run_does_not_download(monkeypatch, tmp_path, sample_adif):
         calls["n"] += 1
         return True, "ok"
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
     assert eqsl_download.main() == 0
     assert calls["n"] == 0
 
 
 def test_failed_downloads_are_exported(monkeypatch, tmp_path, sample_adif):
     _patch_download_run(monkeypatch, tmp_path, sample_adif)
-    monkeypatch.setattr(eqsl_download, "download_card", lambda *a, **k: (False, "boom"))
+    monkeypatch.setattr(eqsl_core, "download_card", lambda *a, **k: (False, "boom"))
 
     assert eqsl_download.main() == 1
     failures = list(tmp_path.glob("eqsl_failed_*.txt"))
@@ -229,7 +230,7 @@ def test_download_creates_missing_destination(monkeypatch, tmp_path, sample_adif
         (dest_dir / (base + ".jpg")).write_bytes(b"ok")
         return True, "ok"
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
     assert eqsl_download.main() == 0
     assert dest.is_dir()
 
@@ -240,7 +241,7 @@ def test_download_oserror_is_recorded_not_fatal(monkeypatch, tmp_path, sample_ad
     def fake_download(*a, **k):
         raise OSError("disk full")
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
     assert eqsl_download.main() == 1
     assert list(tmp_path.glob("eqsl_failed_*.txt"))
 
@@ -369,6 +370,24 @@ def test_force_and_only_missing_are_exclusive(monkeypatch):
         _parse(monkeypatch, "--year", "2024", "--force", "--only-missing")
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("--validate-only", "--normalize-extensions"),
+        ("--validate-only", "--force"),
+        ("--validate-only", "--only-missing"),
+        ("--validate-only", "--dry-run"),
+        ("--normalize-extensions", "--force"),
+        ("--normalize-extensions", "--only-missing"),
+        ("--normalize-extensions", "--year", "2024"),
+        ("--normalize-extensions", "--from", "2024-01-01", "--to", "2024-12-31"),
+    ],
+)
+def test_ignored_flag_combinations_are_rejected(monkeypatch, argv):
+    with pytest.raises(SystemExit):
+        _parse(monkeypatch, *argv)
+
+
 _NAME_A = "LU1ABC-20240315_1423-W1AW-20m-FT8.jpg"
 _NAME_B = "LU1ABC-20240316_1423-LU1ABC-40m-JT65.jpg"
 _BASE_A = _NAME_A[:-4]
@@ -385,7 +404,7 @@ def test_force_redownloads_even_when_valid(monkeypatch, tmp_path, sample_adif, j
         (dest_dir / (base + ".jpg")).write_bytes(jpeg_bytes)
         return True, "ok"
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
     assert eqsl_download.main() == 0
     assert set(calls) == {_BASE_A, _BASE_B}
 
@@ -400,7 +419,7 @@ def test_only_missing_skips_valid(monkeypatch, tmp_path, sample_adif, jpeg_bytes
         (dest_dir / (base + ".jpg")).write_bytes(jpeg_bytes)
         return True, "ok"
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
     assert eqsl_download.main() == 0
     assert calls == [_BASE_B]
 
@@ -416,7 +435,7 @@ def test_only_missing_does_not_redownload_corrupt(monkeypatch, tmp_path, sample_
         (dest_dir / (base + ".jpg")).write_bytes(jpeg_bytes)
         return True, "ok"
 
-    monkeypatch.setattr(eqsl_download, "download_card", fake_download)
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
     assert eqsl_download.main() == 0
     assert calls == []
     assert (tmp_path / _NAME_B).read_bytes() == b"broken"
@@ -448,3 +467,17 @@ def test_validate_only_reports_extension_mismatch(tmp_path, jpeg_bytes):
     assert proc.returncode == 0
     assert "extension mismatches" in proc.stdout
     assert "-> .jpg" in proc.stdout
+
+
+def test_normalize_reports_would_rename_in_dry_run(tmp_path, png_bytes):
+    (tmp_path / "LU1-20240101_0000-X-20m-FT8.jpg").write_bytes(png_bytes)
+    proc = _run_cli("--normalize-extensions", "--dry-run", "--dest", str(tmp_path))
+    assert proc.returncode == 0
+    assert "would_rename=1" in proc.stdout
+
+
+def test_normalize_invalid_file_returns_one(tmp_path):
+    (tmp_path / "LU1-20240101_0000-X-20m-FT8.jpg").write_bytes(b"\xff\xd8\xff\xe0broken")
+    proc = _run_cli("--normalize-extensions", "--dest", str(tmp_path))
+    assert proc.returncode == 1
+    assert "invalid=1" in proc.stdout

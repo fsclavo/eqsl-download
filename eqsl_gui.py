@@ -15,7 +15,6 @@ import queue
 import subprocess
 import sys
 import threading
-import time
 import tkinter as tk
 from datetime import date, datetime
 from pathlib import Path
@@ -29,18 +28,14 @@ from eqsl_core import (
     GET_DELAY_SEC,
     EQSLError,
     EQSLNoQSOError,
-    QSO,
-    build_by_name,
-    download_card,
+    DownloadOptions,
     extension_mismatch,
-    fetch_inbox_adif,
     get_version,
     list_local_images,
     make_session,
     normalize_extensions,
-    parse_adif,
+    run_download,
     sanitize_error,
-    scan_local_qsos,
     validate_local_paths,
 )
 import eqsl_download
@@ -115,25 +110,13 @@ def save_prefs(prefs: dict, path: Optional[Path] = None) -> bool:
         return False
 
 
-def _write_failures(dest: Path, failed: list[tuple[str, QSO, str]]) -> Optional[Path]:
-    if not failed:
-        return None
-    failures_file = dest / f"eqsl_failed_{date.today():%Y%m%d}.txt"
-    try:
-        failures_file.write_text(
-            "\n".join(name for name, _qso, _msg in failed) + "\n", encoding="utf-8"
-        )
-        return failures_file
-    except OSError:
-        return None
-
-
 def format_summary(summary: dict) -> str:
     """Human-readable end-of-run summary for the GUI dialog."""
     dest = summary.get("dest", "")
     if summary.get("kind") == "validate":
+        title = "Validation cancelled." if summary.get("cancelled") else "Validation finished."
         return (
-            "Validation finished.\n\n"
+            f"{title}\n\n"
             f"Valid: {summary.get('ok', 0)}\n"
             f"Corrupt: {summary.get('corrupt', 0)}\n"
             f"Total: {summary.get('total', 0)}\n\n"
@@ -144,14 +127,34 @@ def format_summary(summary: dict) -> str:
             "Extension normalization finished.\n\n"
             f"Checked: {summary.get('checked', 0)}\n"
             f"Renamed: {summary.get('renamed', 0)}\n"
+            f"Would rename: {summary.get('would_rename', 0)}\n"
             f"Already OK: {summary.get('ok', 0)}\n"
             f"Conflicts: {summary.get('conflicts', 0)}\n"
             f"Unsupported: {summary.get('unsupported', 0)}\n"
+            f"Invalid: {summary.get('invalid', 0)}\n"
+            f"Unreadable: {summary.get('unreadable', 0)}\n"
             f"Errors: {summary.get('errors', 0)}\n\n"
             f"Folder:\n{dest}"
         )
     if summary.get("kind") == "no_qso":
         return f"No QSOs were found for the selected date range.\n\nFolder:\n{dest}"
+    failure_note = ""
+    if summary.get("failures_error"):
+        failure_note = f"\n\nFailure list error:\n{summary['failures_error']}"
+    elif summary.get("failures_file"):
+        failure_note = f"\n\nFailure list:\n{summary['failures_file']}"
+
+    if summary.get("cancelled"):
+        return (
+            "Download cancelled.\n\n"
+            f"Downloaded: {summary.get('downloaded', 0)}\n"
+            f"Pending: {summary.get('pending', 0)}\n"
+            f"Skipped (already valid): {summary.get('skipped', 0)}\n"
+            f"Corrupt found: {summary.get('corrupt', 0)}\n"
+            f"Failed: {summary.get('failed', 0)}\n"
+            f"Total unique: {summary.get('total', 0)}\n\n"
+            f"Folder:\n{dest}{failure_note}"
+        )
     return (
         "Download finished.\n\n"
         f"Downloaded: {summary.get('downloaded', 0)}\n"
@@ -159,7 +162,7 @@ def format_summary(summary: dict) -> str:
         f"Corrupt found: {summary.get('corrupt', 0)}\n"
         f"Failed: {summary.get('failed', 0)}\n"
         f"Total unique: {summary.get('total', 0)}\n\n"
-        f"Folder:\n{dest}"
+        f"Folder:\n{dest}{failure_note}"
     )
 
 
@@ -472,6 +475,9 @@ class EQSLCardGUI:
                 messagebox.showerror(APP_NAME, "Enter a valid 4-digit year.")
                 return None
             year = int(raw)
+            if not 1900 <= year <= 2100:
+                messagebox.showerror(APP_NAME, "Enter a year between 1900 and 2100.")
+                return None
             return date(year, 1, 1), date(year, 12, 31)
         try:
             d_from = datetime.strptime(self.from_var.get().strip(), "%Y-%m-%d").date()
@@ -561,6 +567,9 @@ class EQSLCardGUI:
     def _progress_cb(self, done: int, total: int, text: str) -> None:
         self._emit("progress", done, total, text)
 
+    def _stage_progress(self, _stage: str, done: int, total: int, text: str) -> None:
+        self._progress_cb(done, total, text)
+
     def _validate_worker(self, dest: Path, dates: tuple[date, date]) -> None:
         try:
             paths = list_local_images(dest, dates[0], dates[1])
@@ -576,7 +585,23 @@ class EQSLCardGUI:
                 paths,
                 min(DEFAULT_SCAN_WORKERS, os.cpu_count() or 4),
                 progress=self._progress_cb,
+                should_cancel=self.cancel_event.is_set,
             )
+            if self.cancel_event.is_set():
+                summary = {
+                    "kind": "validate",
+                    "ok": ok,
+                    "corrupt": corrupt,
+                    "total": len(paths),
+                    "cancelled": True,
+                    "dest": str(dest),
+                }
+                self._emit(
+                    "done",
+                    f"Validation cancelled — checked={ok + corrupt} of {len(paths)}",
+                    summary,
+                )
+                return
             for name in sorted(corrupt_names):
                 self._emit("log", f"  CORRUPT: {name}")
             mismatches = [
@@ -615,40 +640,6 @@ class EQSLCardGUI:
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
             self._emit("error", f"Normalization error: {sanitize_error(str(exc))}")
 
-    def _download_pass(
-        self, session, callsign, password, items, dest
-    ) -> tuple[int, list[tuple[str, QSO, str]]]:
-        downloaded = 0
-        failed: list[tuple[str, QSO, str]] = []
-        total = len(items)
-        for i, (name, qso) in enumerate(items, start=1):
-            if self.cancel_event.is_set():
-                break
-            self._emit("status", f"[{i}/{total}] {name}")
-            try:
-                ok, msg = download_card(
-                    session,
-                    callsign,
-                    password,
-                    qso,
-                    dest,
-                    name,
-                    log=lambda m: self._emit("log", m),
-                )
-            except (requests.RequestException, OSError) as exc:
-                ok, msg = False, sanitize_error(str(exc))
-
-            if ok:
-                downloaded += 1
-            else:
-                failed.append((name, qso, msg))
-                self._emit("log", f"  FAILED {name}: {msg}")
-
-            self._emit("progress", i, total, f"ok={downloaded} fail={len(failed)}")
-            if i < total and not self._interruptible_sleep(GET_DELAY_SEC):
-                break
-        return downloaded, failed
-
     def _download_worker(
         self,
         callsign: str,
@@ -658,113 +649,56 @@ class EQSLCardGUI:
         dest: Path,
     ) -> None:
         d_from, d_to = dates
-        workers = min(DEFAULT_SCAN_WORKERS, os.cpu_count() or 4)
+        options = DownloadOptions(
+            retries=2,
+            delay=float(GET_DELAY_SEC),
+            workers=min(DEFAULT_SCAN_WORKERS, os.cpu_count() or 4),
+        )
         try:
             session = make_session()
-
-            self._emit("status", "Downloading ADIF from eQSL…")
-            adif_text = fetch_inbox_adif(
+            result = run_download(
                 session,
                 callsign,
                 password,
                 qth,
                 d_from,
                 d_to,
-                progress=self._progress_cb,
+                dest,
+                options,
+                log=lambda message: self._emit("log", message),
+                progress=self._stage_progress,
+                should_cancel=self.cancel_event.is_set,
             )
-            if self.cancel_event.is_set():
-                self._emit("done", "Cancelled.")
-                return
-
-            qsos = parse_adif(adif_text)
-            self._emit("log", f"Records parsed: {len(qsos)}")
-            if not qsos:
+            summary = result.as_summary(dest)
+            if result.cancelled:
                 self._emit(
                     "done",
-                    "No QSOs in the selected range.",
-                    {
-                        "kind": "download",
-                        "downloaded": 0,
-                        "skipped": 0,
-                        "corrupt": 0,
-                        "failed": 0,
-                        "total": 0,
-                        "dest": str(dest),
-                    },
+                    f"Cancelled — downloaded={result.downloaded} of {result.total} "
+                    f"(pending={result.pending}, failed={result.failed_count})",
+                    summary,
                 )
                 return
-
-            by_name, collisions = build_by_name(qsos, callsign)
-            total = len(by_name)
-            self._emit("log", f"Unique files: {total}")
-            if collisions:
-                self._emit(
-                    "log",
-                    f"WARNING: {len(collisions)} filename collision(s) "
-                    "(same call/date/band/mode/minute); keeping one card per name",
-                )
-                for name in sorted(collisions):
-                    self._emit("log", f"  collision: {name}")
-
-            self._emit("status", "Scanning local folder…")
-            skipped, corrupt, missing, to_fetch, corrupt_names, _missing = scan_local_qsos(
-                by_name, dest, workers, progress=self._progress_cb
-            )
-            for name in sorted(corrupt_names):
-                self._emit("log", f"  CORRUPT (will re-download): {name}")
-            self._emit(
-                "log",
-                f"Summary — valid: {skipped} | corrupt: {corrupt} | "
-                f"missing: {missing} | to download: {len(to_fetch)}",
-            )
-
-            if not to_fetch:
+            if result.total == 0:
+                summary["kind"] = "no_qso"
+                self._emit("done", "No QSOs in the selected range.", summary)
+                return
+            if (
+                result.downloaded == 0
+                and result.failed_count == 0
+                and result.pending == 0
+                and result.skipped > 0
+            ):
                 self._emit(
                     "done",
                     "Nothing pending: everything is downloaded and valid.",
-                    {
-                        "kind": "download",
-                        "downloaded": 0,
-                        "skipped": skipped,
-                        "corrupt": corrupt,
-                        "failed": 0,
-                        "total": total,
-                        "dest": str(dest),
-                    },
+                    summary,
                 )
                 return
-
-            downloaded, failed = self._download_pass(session, callsign, password, to_fetch, dest)
-
-            if failed and not self.cancel_event.is_set():
-                if not self._interruptible_sleep(GET_DELAY_SEC):
-                    self._emit("done", "Cancelled.")
-                    return
-                self._emit("log", f"Retrying {len(failed)} failed download(s)…")
-                items = [(name, qso) for name, qso, _msg in failed]
-                retry_downloaded, still_failed = self._download_pass(
-                    session, callsign, password, items, dest
-                )
-                downloaded += retry_downloaded
-                failed = still_failed
-
-            failures_file = _write_failures(dest, failed)
-            if failures_file is not None:
-                self._emit("log", f"Failures written to {failures_file}")
-
             self._emit(
                 "done",
-                f"Download finished — new={downloaded} valid={skipped} "
-                f"failed={len(failed)} total={total}",
-                {
-                    "kind": "download",
-                    "downloaded": downloaded,
-                    "skipped": skipped,
-                    "corrupt": corrupt,
-                    "failed": len(failed),
-                    "total": total,
-                    "dest": str(dest),
-                },
+                f"Download finished — new={result.downloaded} valid={result.skipped} "
+                f"failed={result.failed_count} total={result.total}",
+                summary,
             )
         except EQSLNoQSOError:
             self._emit(
@@ -776,15 +710,6 @@ class EQSLCardGUI:
             self._emit("error", sanitize_error(str(exc)))
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
             self._emit("error", f"Unexpected error: {sanitize_error(str(exc))}")
-
-    def _interruptible_sleep(self, seconds: float) -> bool:
-        """Sleep, returning False early if cancellation was requested."""
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            if self.cancel_event.is_set():
-                return False
-            time.sleep(0.2)
-        return True
 
     # ------------------------------------------------------------ queue pump
     def _drain_queue(self) -> None:
@@ -805,10 +730,13 @@ class EQSLCardGUI:
                 elif kind == "done":
                     self._log(msg[1])
                     self.status_var.set(msg[1])
-                    self.progress.configure(mode="determinate", value=self.progress["maximum"])
+                    summary = msg[2] if len(msg) > 2 and isinstance(msg[2], dict) else None
+                    if not (summary and summary.get("cancelled")):
+                        # A cancelled run must not look like a completed one.
+                        self.progress.configure(mode="determinate", value=self.progress["maximum"])
                     self._set_busy(False)
-                    if len(msg) > 2 and isinstance(msg[2], dict):
-                        messagebox.showinfo(APP_NAME, format_summary(msg[2]))
+                    if summary is not None:
+                        messagebox.showinfo(APP_NAME, format_summary(summary))
                 elif kind == "error":
                     self._log("ERROR: " + msg[1])
                     self.status_var.set("Error.")
@@ -826,6 +754,10 @@ class EQSLCardGUI:
             ):
                 return
             self.cancel_event.set()
+            if self.worker is not None and self.worker.is_alive():
+                # Give the worker a moment to finish cleanly; network timeouts
+                # can still outlive the window, so never block the UI forever.
+                self.worker.join(timeout=1.0)
         save_prefs(self._current_prefs())
         self.root.destroy()
 
@@ -834,6 +766,17 @@ def main() -> int:
     # Allow the bundled binary to double as the command-line tool, e.g.:
     #   eQSL_Card_Downloader --validate-only --dest ~/cards
     if len(sys.argv) > 1:
+        if sys.stdout is None:
+            # Windowed Windows build: there is no console to print to. Do not
+            # silently run the CLI; explain that this build is GUI-only.
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showinfo(
+                APP_NAME,
+                "This build is GUI-only. Run the application without arguments.",
+            )
+            root.destroy()
+            return 2
         return eqsl_download.main()
 
     root = tk.Tk(className="eQSL-Card-Downloader")
