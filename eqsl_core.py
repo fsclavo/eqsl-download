@@ -1345,7 +1345,7 @@ def run_download(
             to_fetch = [(name, qso) for name, qso in to_fetch if name in missing_set]
         _log(
             log,
-            f"  summary — valid: {result.skipped} | corrupt: {result.corrupt} | "
+            f"  summary - valid: {result.skipped} | corrupt: {result.corrupt} | "
             f"missing: {result.missing} | to download: {len(to_fetch)}",
         )
 

@@ -234,3 +234,13 @@ def test_progress_bar_disabled_prints_notes_only(capsys):
     out = capsys.readouterr().out
     assert "FAILED something" in out
     assert "━" not in out
+
+
+def test_cli_progress_bar_is_ascii_safe(monkeypatch):
+    monkeypatch.setattr(
+        eqsl_download.shutil, "get_terminal_size", lambda *a, **k: os.terminal_size((80, 20))
+    )
+    bar = eqsl_download.ProgressBar(10)
+    rendered = bar._render(5, "card-name")
+    rendered.encode("ascii")
+    assert "#" in rendered and "|" in rendered

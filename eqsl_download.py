@@ -60,17 +60,17 @@ class ProgressBar:
         cur = min(max(current, 0), total) if self.total > 0 else current
         pct = 100 * cur // total if self.total > 0 else 100
         filled = self.width * cur // total if self.total > 0 else self.width
-        bar = "━" * filled + "─" * (self.width - filled)
+        bar = "#" * filled + "-" * (self.width - filled)
         if self.total > 0:
             core = f"  {bar} {pct:3d}% {cur}/{self.total}"
         else:
             core = f"  {bar} {cur}"
         if suffix:
-            core = f"{core} • {suffix}"
+            core = f"{core} | {suffix}"
         cols = shutil.get_terminal_size((100, 20)).columns
         max_len = max(cols - 1, 40)
         if len(core) > max_len:
-            core = core[: max_len - 1] + "…"
+            core = core[: max_len - 3] + "..."
         return core
 
     def update(self, current: int, suffix: str = "") -> None:
@@ -398,7 +398,7 @@ def run_validate_only(args: argparse.Namespace, log: Logger) -> int:
         (path.name, want) for path in paths if (want := extension_mismatch(path)) is not None
     ]
     if mismatches:
-        log(f"  extension mismatches ({len(mismatches)}) — run --normalize-extensions to fix:")
+        log(f"  extension mismatches ({len(mismatches)}) - run --normalize-extensions to fix:")
         for name, want in mismatches:
             log(f"    {name} -> {want}")
 

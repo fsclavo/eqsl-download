@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 import pytest
 
@@ -27,65 +28,62 @@ def _require_display():
         pytest.skip("no display available")
 
 
-def test_gui_builds_and_toggles_date_mode():
-    _require_display()
-    root = tk.Tk()
-    try:
-        app = eqsl_gui.EQSLCardGUI(root)
-        root.update()
-
-        assert app.date_mode_var.get() == "year"
-        assert str(app.year_entry["state"]) == "normal"
-        assert str(app.from_entry["state"]) == "disabled"
-
-        app.date_mode_var.set("range")
-        app._update_date_mode()
-        root.update()
-        assert str(app.from_entry["state"]) == "normal"
-        assert str(app.year_entry["state"]) == "disabled"
-    finally:
-        root.destroy()
+def _create_root():
+    """Create a Tk root, retrying briefly for transient Windows Tcl init races."""
+    last_error = None
+    for _attempt in range(3):
+        try:
+            return tk.Tk()
+        except tk.TclError as exc:
+            last_error = exc
+            time.sleep(0.2)
+    raise last_error
 
 
-def test_gui_resolves_year_and_range():
-    _require_display()
-    root = tk.Tk()
-    try:
-        app = eqsl_gui.EQSLCardGUI(root)
+def test_gui_builds_and_toggles_date_mode(gui_app):
+    app, root = gui_app
+    root.update()
 
-        app.date_mode_var.set("year")
-        app.year_var.set("2024")
-        assert app._resolve_dates() == (
-            eqsl_gui.date(2024, 1, 1),
-            eqsl_gui.date(2024, 12, 31),
-        )
+    assert app.date_mode_var.get() == "year"
+    assert str(app.year_entry["state"]) == "normal"
+    assert str(app.from_entry["state"]) == "disabled"
 
-        app.date_mode_var.set("range")
-        app.from_var.set("2024-01-01")
-        app.to_var.set("2024-06-30")
-        assert app._resolve_dates() == (
-            eqsl_gui.date(2024, 1, 1),
-            eqsl_gui.date(2024, 6, 30),
-        )
-    finally:
-        root.destroy()
+    app.date_mode_var.set("range")
+    app._update_date_mode()
+    root.update()
+    assert str(app.from_entry["state"]) == "normal"
+    assert str(app.year_entry["state"]) == "disabled"
 
 
-def test_gui_rejects_year_zero(monkeypatch):
-    _require_display()
-    root = tk.Tk()
+def test_gui_resolves_year_and_range(gui_app):
+    app, _root = gui_app
+
+    app.date_mode_var.set("year")
+    app.year_var.set("2024")
+    assert app._resolve_dates() == (
+        eqsl_gui.date(2024, 1, 1),
+        eqsl_gui.date(2024, 12, 31),
+    )
+
+    app.date_mode_var.set("range")
+    app.from_var.set("2024-01-01")
+    app.to_var.set("2024-06-30")
+    assert app._resolve_dates() == (
+        eqsl_gui.date(2024, 1, 1),
+        eqsl_gui.date(2024, 6, 30),
+    )
+
+
+def test_gui_rejects_year_zero(monkeypatch, gui_app):
+    app, _root = gui_app
     errors = []
     monkeypatch.setattr(
         eqsl_gui.messagebox, "showerror", lambda *args, **kwargs: errors.append(args)
     )
-    try:
-        app = eqsl_gui.EQSLCardGUI(root)
-        app.date_mode_var.set("year")
-        app.year_var.set("0000")
-        assert app._resolve_dates() is None
-        assert errors
-    finally:
-        root.destroy()
+    app.date_mode_var.set("year")
+    app.year_var.set("0000")
+    assert app._resolve_dates() is None
+    assert errors
 
 
 def test_prefs_roundtrip_excludes_password(tmp_path):
@@ -120,30 +118,24 @@ def test_prefs_non_object_returns_empty(tmp_path):
     assert eqsl_gui.load_prefs(path) == {}
 
 
-def test_validate_worker_uses_date_range(monkeypatch, tmp_path):
-    _require_display()
-    monkeypatch.setattr(eqsl_gui, "load_prefs", lambda *a, **k: {})
-    root = tk.Tk()
-    try:
-        app = eqsl_gui.EQSLCardGUI(root)
-        calls = {}
+def test_validate_worker_uses_date_range(monkeypatch, tmp_path, gui_app):
+    app, _root = gui_app
+    calls = {}
 
-        def fake_list(dest, d_from, d_to):
-            calls["args"] = (dest, d_from, d_to)
-            return []
+    def fake_list(dest, d_from, d_to):
+        calls["args"] = (dest, d_from, d_to)
+        return []
 
-        monkeypatch.setattr(eqsl_gui, "list_local_images", fake_list)
-        d_from = eqsl_gui.date(2024, 1, 1)
-        d_to = eqsl_gui.date(2024, 12, 31)
-        app._validate_worker(tmp_path, (d_from, d_to))
+    monkeypatch.setattr(eqsl_gui, "list_local_images", fake_list)
+    d_from = eqsl_gui.date(2024, 1, 1)
+    d_to = eqsl_gui.date(2024, 12, 31)
+    app._validate_worker(tmp_path, (d_from, d_to))
 
-        assert calls["args"] == (tmp_path, d_from, d_to)
-        messages = []
-        while not app.msg_queue.empty():
-            messages.append(app.msg_queue.get_nowait())
-        assert messages[-1][0] == "done"
-    finally:
-        root.destroy()
+    assert calls["args"] == (tmp_path, d_from, d_to)
+    messages = []
+    while not app.msg_queue.empty():
+        messages.append(app.msg_queue.get_nowait())
+    assert messages[-1][0] == "done"
 
 
 def test_format_summary_download_and_validate():
@@ -227,7 +219,7 @@ ADIF = (
 def gui_app(monkeypatch):
     _require_display()
     monkeypatch.setattr(eqsl_gui, "load_prefs", lambda *a, **k: {})
-    root = tk.Tk()
+    root = _create_root()
     try:
         app = eqsl_gui.EQSLCardGUI(root)
         yield app, root
@@ -766,7 +758,7 @@ def test_apply_prefs_restores_widgets_and_uses_default_for_bad_geometry(monkeypa
             "geometry": "bad-geometry",
         },
     )
-    root = tk.Tk()
+    root = _create_root()
     try:
         app = eqsl_gui.EQSLCardGUI(root)
         assert app.callsign_var.get() == "LU1ABC"
