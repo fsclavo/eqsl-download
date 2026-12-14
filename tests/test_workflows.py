@@ -98,7 +98,11 @@ def test_release_validates_tag_and_version():
 def test_release_permissions_are_minimal():
     data = _load("release.yml")
     assert data["permissions"] == {"contents": "read"}
-    assert data["jobs"]["release"]["permissions"] == {"contents": "write"}
+    assert data["jobs"]["release"]["permissions"] == {
+        "contents": "write",
+        "id-token": "write",
+        "attestations": "write",
+    }
 
 
 def test_release_smoke_tests_windows_installer():
@@ -203,3 +207,54 @@ def test_appstream_metainfo_template():
     assert "@VERSION@" in text
     assert "@DATE@" in text
     assert "io.github.fsclavo.EQSL-Card-Downloader.desktop" in text
+
+
+def test_all_github_actions_are_pinned_to_commit_shas():
+    import re
+
+    uses_pattern = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+    for workflow in WORKFLOWS.glob("*.yml"):
+        data = _load(workflow.name)
+
+        def walk(value, workflow_name):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key == "uses" and isinstance(item, str):
+                        if not item.startswith("./"):
+                            assert uses_pattern.match(item), f"{workflow_name}: {item}"
+                    else:
+                        walk(item, workflow_name)
+            elif isinstance(value, list):
+                for item in value:
+                    walk(item, workflow_name)
+
+        walk(data, workflow.name)
+
+
+def test_release_generates_sbom_and_attests_provenance():
+    data = _load("release.yml")
+    linux_runs = "\n".join(step.get("run", "") for step in data["jobs"]["linux"]["steps"])
+    windows_runs = "\n".join(step.get("run", "") for step in data["jobs"]["windows"]["steps"])
+    assert "make_sbom.py" in linux_runs
+    assert "make_sbom.py" in windows_runs
+    release_steps = data["jobs"]["release"]["steps"]
+    uses = [step.get("uses", "") for step in release_steps]
+    assert any(u.startswith("actions/attest-build-provenance@") for u in uses)
+    perms = data["jobs"]["release"]["permissions"]
+    assert perms["id-token"] == "write"
+    assert perms["attestations"] == "write"
+
+
+def test_requirement_files_are_pinned():
+    root = WORKFLOWS.parents[1]
+    for name in (
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements-qa.txt",
+        "requirements-build.txt",
+    ):
+        for line in (root / name).read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or stripped.startswith("-r "):
+                continue
+            assert "==" in stripped, f"{name}: unpinned requirement {stripped}"

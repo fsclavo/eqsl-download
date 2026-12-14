@@ -17,7 +17,7 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Validate VERSION against tag
@@ -53,10 +53,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
       - name: Install system dependencies
@@ -74,14 +74,22 @@ jobs:
           grep -F "$VERSION" appimage-version.log
       - name: Build .deb
         run: bash packaging/linux/build_deb.sh --reuse-bundle
+      - name: Generate SBOM
+        run: build/bundle/venv/bin/python packaging/make_sbom.py sbom-linux.cdx.json
+      - name: Upload SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom-linux
+          path: sbom-linux.cdx.json
+          if-no-files-found: error
       - name: Upload AppImage
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-appimage
           path: Releases/*.AppImage
           if-no-files-found: error
       - name: Upload .deb
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-deb
           path: Releases/*.deb
@@ -93,10 +101,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
       - name: Install Python dependencies
@@ -129,8 +137,16 @@ jobs:
           & "$env:GITHUB_WORKSPACE\packaging\windows\smoke_install.ps1" `
             -Installer $installer.FullName `
             -ExpectedVersion $env:APP_VERSION
+      - name: Generate SBOM
+        run: python packaging/make_sbom.py sbom-windows.cdx.json
+      - name: Upload SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom-windows
+          path: sbom-windows.cdx.json
+          if-no-files-found: error
       - name: Upload installer
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-installer
           path: Releases/*.exe
@@ -142,25 +158,31 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     if: startsWith(github.ref, 'refs/tags/')
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: artifacts
       - name: Collect artifacts and generate checksums
         run: |
           set -euo pipefail
           mkdir -p upload
-          find artifacts -type f \( -name '*.AppImage' -o -name '*.exe' -o -name '*.deb' \) -exec cp {} upload/ \;
+          find artifacts -type f \( -name '*.AppImage' -o -name '*.exe' -o -name '*.deb' -o -name '*.cdx.json' \) -exec cp {} upload/ \;
           python3 packaging/make_checksums.py upload
           (cd upload && sha256sum -c SHA256SUMS)
       - name: Show collected artifacts
         run: ls -R upload
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: upload/*
       - name: Create release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: upload/*
           generate_release_notes: true

@@ -332,7 +332,7 @@ def test_on_download_passes_download_options(monkeypatch, gui_app, tmp_path):
     app._on_download()
 
     assert captured["target"] == app._download_worker
-    assert captured["args"][-2:] == (True, False)
+    assert captured["args"][-3:] == (True, False, False)
 
 
 def test_download_worker_passes_download_options(monkeypatch, gui_app, tmp_path):
@@ -562,7 +562,9 @@ def test_normalize_worker_emits_summary(monkeypatch, gui_app, tmp_path):
         "errors": 0,
     }
     monkeypatch.setattr(
-        eqsl_gui, "normalize_extensions", lambda dest, log=None, should_cancel=None: stats
+        eqsl_gui,
+        "normalize_extensions",
+        lambda dest, dry_run=False, log=None, should_cancel=None: stats,
     )
 
     app._normalize_worker(tmp_path)
@@ -589,7 +591,7 @@ def test_on_normalize_confirms_and_starts_worker(monkeypatch, gui_app, tmp_path)
     app._on_normalize()
 
     assert captured["target"] == app._normalize_worker
-    assert captured["args"] == (tmp_path,)
+    assert captured["args"] == (tmp_path, False)
 
 
 # ------------------------------------------------------------ extra GUI QA
@@ -810,6 +812,7 @@ def test_busy_disables_all_inputs_and_date_toggle_respects_busy(gui_app):
         app.normalize_btn,
         app.force_check,
         app.only_missing_check,
+        app.preview_check,
         app.callsign_entry,
         app.qth_entry,
         app.pass_entry,
@@ -849,7 +852,8 @@ def test_normalize_worker_cancels_between_files(monkeypatch, gui_app, tmp_path):
         "errors": 0,
     }
 
-    def fake_normalize(dest, log=None, should_cancel=None):
+    def fake_normalize(dest, dry_run=False, log=None, should_cancel=None):
+        assert dry_run is False
         assert callable(should_cancel) and should_cancel() is False
         app.cancel_event.set()
         return stats
@@ -962,3 +966,82 @@ def test_main_starts_gui_when_no_arguments(monkeypatch):
     monkeypatch.setattr(eqsl_gui, "EQSLCardGUI", lambda root: events.append(("app", root)))
     assert eqsl_gui.main() == 0
     assert events == [("app", fake_root), "mainloop"]
+
+
+def test_preview_mode_is_passed_to_download_and_normalize(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    app.callsign_var.set("LU1ABC")
+    app.password_var.set("pw")
+    app.dest_var.set(str(tmp_path))
+    app.date_mode_var.set("year")
+    app.year_var.set("2024")
+    app.preview_var.set(True)
+    captured = {}
+    monkeypatch.setattr(
+        app,
+        "_start_worker",
+        lambda target, *args: captured.setdefault("call", (target, args)),
+    )
+    app._on_download()
+    assert captured["call"][0] == app._download_worker
+    assert captured["call"][1][-1] is True
+
+    def fail_ask(*args, **kwargs):
+        raise AssertionError("preview must not ask for confirmation")
+
+    monkeypatch.setattr(eqsl_gui.messagebox, "askyesno", fail_ask)
+    captured.clear()
+    app._on_normalize()
+    assert captured["call"][0] == app._normalize_worker
+    assert captured["call"][1] == (tmp_path, True)
+
+
+def test_download_worker_dry_run_emits_preview_summary(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    _fake_session(monkeypatch)
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", lambda *a, **k: ADIF)
+
+    def fail_download(*args, **kwargs):
+        raise AssertionError("download must not run in dry-run")
+
+    monkeypatch.setattr(eqsl_core, "download_card", fail_download)
+    app._download_worker(
+        "LU1ABC",
+        "pw",
+        "",
+        (eqsl_gui.date(2024, 1, 1), eqsl_gui.date(2024, 12, 31)),
+        tmp_path,
+        dry_run=True,
+    )
+    done = [m for m in _drain(app) if m[0] == "done"]
+    assert done and "Preview finished" in done[-1][1]
+    assert done[-1][2]["dry_run"] is True
+    assert "nothing was downloaded" in eqsl_gui.format_summary(done[-1][2]).lower()
+
+
+def test_normalize_worker_dry_run_preview(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    stats = {
+        "checked": 2,
+        "renamed": 0,
+        "would_rename": 2,
+        "ok": 0,
+        "conflicts": 0,
+        "unsupported": 0,
+        "invalid": 0,
+        "unreadable": 0,
+        "errors": 0,
+    }
+    seen = {}
+
+    def fake_normalize(dest, dry_run=False, log=None, should_cancel=None):
+        seen["dry_run"] = dry_run
+        return stats
+
+    monkeypatch.setattr(eqsl_gui, "normalize_extensions", fake_normalize)
+    app._normalize_worker(tmp_path, dry_run=True)
+    done = [m for m in _drain(app) if m[0] == "done"]
+    assert seen["dry_run"] is True
+    assert done and "Preview finished" in done[-1][1]
+    assert done[-1][2]["dry_run"] is True
+    assert "preview" in eqsl_gui.format_summary(done[-1][2]).lower()

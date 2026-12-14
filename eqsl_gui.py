@@ -117,11 +117,12 @@ def format_summary(summary: dict) -> str:
             f"Folder:\n{dest}"
         )
     if summary.get("kind") == "normalize":
-        title = (
-            "Extension normalization cancelled."
-            if summary.get("cancelled")
-            else "Extension normalization finished."
-        )
+        if summary.get("cancelled"):
+            title = "Extension normalization cancelled."
+        elif summary.get("dry_run"):
+            title = "Extension normalization preview (nothing was renamed)."
+        else:
+            title = "Extension normalization finished."
         return (
             f"{title}\n\n"
             f"Checked: {summary.get('checked', 0)}\n"
@@ -143,6 +144,15 @@ def format_summary(summary: dict) -> str:
     elif summary.get("failures_file"):
         failure_note = f"\n\nFailure list:\n{summary['failures_file']}"
 
+    if summary.get("dry_run"):
+        return (
+            "Download preview (nothing was downloaded).\n\n"
+            f"Pending: {summary.get('pending', 0)}\n"
+            f"Skipped (already valid): {summary.get('skipped', 0)}\n"
+            f"Corrupt found: {summary.get('corrupt', 0)}\n"
+            f"Total unique: {summary.get('total', 0)}\n\n"
+            f"Folder:\n{dest}"
+        )
     if summary.get("cancelled"):
         return (
             "Download cancelled.\n\n"
@@ -209,7 +219,11 @@ class EQSLCardGUI:
         self._build_ui()
         self._apply_prefs()
         self._set_icon()
+        self.callsign_entry.focus_set()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Control-q>", lambda _event: self._on_close())
+        self.root.bind("<Control-Return>", lambda _event: self._on_download())
+        self.root.bind("<Escape>", lambda _event: self._on_cancel())
         self.root.after(100, self._drain_queue)
 
     # ------------------------------------------------------------------ UI
@@ -343,6 +357,13 @@ class EQSLCardGUI:
             command=self._on_only_missing_toggle,
         )
         self.only_missing_check.grid(row=0, column=1, sticky="w")
+        self.preview_var = tk.BooleanVar(value=False)
+        self.preview_check = ttk.Checkbutton(
+            options,
+            text="Preview only (no download or rename)",
+            variable=self.preview_var,
+        )
+        self.preview_check.grid(row=0, column=2, sticky="w", padx=(20, 0))
 
         # ---- Actions ----
         actions = ttk.Frame(outer)
@@ -507,6 +528,7 @@ class EQSLCardGUI:
             self.normalize_btn,
             self.force_check,
             self.only_missing_check,
+            self.preview_check,
             self.callsign_entry,
             self.qth_entry,
             self.pass_entry,
@@ -578,8 +600,10 @@ class EQSLCardGUI:
 
         force = bool(self.force_var.get())
         only_missing = bool(self.only_missing_var.get())
+        preview = bool(self.preview_var.get())
         self._log("")
-        self._log(f"=== Download {dates[0]} .. {dates[1]} -> {dest} ===")
+        mode = " preview" if preview else ""
+        self._log(f"=== Download{mode} {dates[0]} .. {dates[1]} -> {dest} ===")
         self._start_worker(
             self._download_worker,
             callsign,
@@ -589,6 +613,7 @@ class EQSLCardGUI:
             dest,
             force,
             only_missing,
+            preview,
         )
 
     def _on_validate(self) -> None:
@@ -612,15 +637,17 @@ class EQSLCardGUI:
         if not dest.is_dir():
             messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}", parent=self.root)
             return
-        if not messagebox.askyesno(
+        preview = bool(self.preview_var.get())
+        if not preview and not messagebox.askyesno(
             APP_NAME,
             f"Rename card files whose extension does not match their content?\n\nFolder:\n{dest}",
             parent=self.root,
         ):
             return
         self._log("")
-        self._log(f"=== Normalize extensions -> {dest} ===")
-        self._start_worker(self._normalize_worker, dest)
+        mode = " (preview)" if preview else ""
+        self._log(f"=== Normalize extensions{mode} -> {dest} ===")
+        self._start_worker(self._normalize_worker, dest, preview)
 
     def _on_cancel(self) -> None:
         if self.busy:
@@ -710,22 +737,36 @@ class EQSLCardGUI:
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
             self._emit("error", f"Validation error: {sanitize_error(str(exc))}")
 
-    def _normalize_worker(self, dest: Path) -> None:
+    def _normalize_worker(self, dest: Path, dry_run: bool = False) -> None:
         try:
-            self._emit("status", "Normalizing image extensions…")
+            self._emit(
+                "status",
+                "Previewing image extensions…" if dry_run else "Normalizing image extensions…",
+            )
             stats = normalize_extensions(
                 dest,
+                dry_run=dry_run,
                 log=lambda message: self._emit("log", message),
                 should_cancel=self.cancel_event.is_set,
             )
             cancelled = self.cancel_event.is_set()
             summary = {"kind": "normalize", "dest": str(dest), **stats}
+            if dry_run:
+                summary["dry_run"] = True
             if cancelled:
                 summary["cancelled"] = True
                 self._emit(
                     "done",
                     f"Normalization cancelled — checked={stats['checked']} "
                     f"renamed={stats['renamed']}",
+                    summary,
+                )
+                return
+            if dry_run:
+                self._emit(
+                    "done",
+                    f"Preview finished — would_rename={stats.get('would_rename', 0)} "
+                    f"conflicts={stats['conflicts']} errors={stats['errors']}",
                     summary,
                 )
                 return
@@ -747,12 +788,14 @@ class EQSLCardGUI:
         dest: Path,
         force: bool = False,
         only_missing: bool = False,
+        dry_run: bool = False,
     ) -> None:
         d_from, d_to = dates
         try:
             options = DownloadOptions(
                 force=force,
                 only_missing=only_missing,
+                dry_run=dry_run,
                 retries=2,
                 delay=float(GET_DELAY_SEC),
                 workers=min(DEFAULT_SCAN_WORKERS, os.cpu_count() or 4),
@@ -783,6 +826,14 @@ class EQSLCardGUI:
             if result.total == 0:
                 summary["kind"] = "no_qso"
                 self._emit("done", "No QSOs in the selected range.", summary)
+                return
+            if dry_run:
+                summary["dry_run"] = True
+                self._emit(
+                    "done",
+                    f"Preview finished — pending={result.pending} total={result.total}",
+                    summary,
+                )
                 return
             if (
                 result.downloaded == 0

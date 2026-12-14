@@ -47,7 +47,9 @@ the selected date range) or **normalize image extensions** without logging in.
 **Stop** cancels after the current step and reports how many cards are still
 pending; a cancelled run is never presented as a completed download. The
 **Force re-download** and **Only missing** checkboxes mirror the CLI modes and
-are mutually exclusive.
+are mutually exclusive. **Preview only** runs a dry-run of downloads or
+extension normalization without changing files; `Ctrl+Return` starts a
+download, `Escape` requests cancellation and `Ctrl+Q` closes the window.
 Callsign, QTH, folder, date mode
 and window geometry are remembered between runs in a per-user config file
 (`~/.config/eQSL-Card-Downloader/config.json` on Linux,
@@ -307,7 +309,9 @@ The release gate calls the full CI workflow (Linux + Windows tests, coverage,
 GUI and packaging smokes) before building/publishing. A preflight job rejects
 tags that are not `vX.Y.Z` or do not match `VERSION`. Linux packages are smoke
 tested by running the AppImage and by installing the `.deb` in a clean runner
-with `--no-install-recommends` and launching its GUI under `xvfb`.
+with `--no-install-recommends` and launching its GUI under `xvfb`. Releases
+include CycloneDX SBOMs and GitHub build-provenance attestations; the manual
+release/smoke checklist lives in `docs/qa-checklist.md`.
 
 To publish a release, bump `VERSION`, tag and push:
 
