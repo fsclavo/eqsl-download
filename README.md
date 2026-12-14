@@ -44,9 +44,14 @@ python3 eqsl_gui.py
 ```
 
 The window asks for your callsign, password, optional QTH nickname, a date
-range (whole year or a custom range), and the destination folder. It shows a
-progress bar and a live log, and can run a local **validation** pass (honouring
-the selected date range) or **normalize image extensions** without logging in.
+range (whole year or a custom range), and the destination folder. The GUI is
+available in **English and Spanish**: it auto-detects the system locale, stores
+an explicit `language` preference, and lets you switch from the selector at the
+top (the change applies after restart). It shows a progress bar and a live log,
+can save the log to a file, and includes keyboard shortcuts (`Ctrl+Return`,
+`Ctrl+S`, `Escape`, `Ctrl+Q`, `F1` for help). It can run a local
+**validation** pass (honouring the selected date range) or **normalize image
+extensions** without logging in.
 **Stop** cancels after the current step and reports how many cards are still
 pending; a cancelled run is never presented as a completed download. The
 **Force re-download** and **Only missing** checkboxes mirror the CLI modes and
@@ -68,7 +73,9 @@ eqsl-card-downloader --validate-only --dest ~/tarjetas
 ```
 
 The Windows installer is GUI-only: the executable is built without a console,
-so it cannot behave as a terminal CLI.
+so it cannot behave as a terminal CLI. CLI output and core log messages remain
+in English so scripts and logs stay stable; GUI labels, dialogs and summaries
+are localized.
 
 Supported desktop platforms are **Linux** (AppImage and `.deb`) and **Windows**
 (installer). macOS is not officially supported or packaged.
@@ -216,6 +223,7 @@ files are still recognised; run `--normalize-extensions` (preview with
 eqsl_core.py            # shared logic (no UI): ADIF, validation, HTTP, scan
 eqsl_download.py        # CLI front-end
 eqsl_gui.py             # Tkinter GUI front-end (eQSL Card Downloader)
+eqsl_i18n.py            # English/Spanish GUI translations (CLI stays English)
 VERSION                 # single source of truth for the version
 requirements-build.txt  # human-readable list of pinned build dependencies
 requirements-build.lock # hashed Linux x86_64/aarch64 + Windows x64 build lock

@@ -219,7 +219,7 @@ ADIF = (
 @pytest.fixture
 def gui_app(monkeypatch):
     _require_display()
-    monkeypatch.setattr(eqsl_gui, "load_prefs", lambda *a, **k: {})
+    monkeypatch.setattr(eqsl_gui, "load_prefs", lambda *a, **k: {"language": "en"})
     root = _create_root()
     try:
         app = eqsl_gui.EQSLCardGUI(root)
@@ -749,6 +749,7 @@ def test_apply_prefs_restores_widgets_and_uses_default_for_bad_geometry(monkeypa
         eqsl_gui,
         "load_prefs",
         lambda *a, **k: {
+            "language": "en",
             "callsign": "LU1ABC",
             "qth": "Home",
             "dest": "/tmp/restored",
@@ -1074,3 +1075,79 @@ def test_save_log_cancel_and_error(monkeypatch, gui_app, tmp_path):
     app._save_log()
     assert errors and errors[-1][1]["parent"] is root
     assert "disk full" in errors[-1][0][1]
+
+
+def test_gui_spanish_ui_and_summary(monkeypatch):
+    _require_display()
+    monkeypatch.setattr(eqsl_gui, "load_prefs", lambda *a, **k: {"language": "es"})
+    root = _create_root()
+    try:
+        app = eqsl_gui.EQSLCardGUI(root)
+        assert str(app.download_btn.cget("text")) == "Descargar tarjetas"
+        assert str(app.validate_btn.cget("text")) == "Validar carpeta"
+        assert app.status_var.get() == "Listo."
+        errors = []
+        monkeypatch.setattr(
+            eqsl_gui.messagebox,
+            "showerror",
+            lambda *args, **kwargs: errors.append((args, kwargs)),
+        )
+        app.date_mode_var.set("year")
+        app.year_var.set("0000")
+        assert app._resolve_dates() is None
+        assert "Ingresa un año" in errors[-1][0][1]
+        assert errors[-1][1]["parent"] is root
+        summary = eqsl_gui.format_summary(
+            {
+                "kind": "download",
+                "downloaded": 1,
+                "skipped": 0,
+                "corrupt": 0,
+                "failed": 0,
+                "total": 1,
+                "dest": "/tmp/x",
+            },
+            "es",
+        )
+        assert "Descarga finalizada" in summary
+    finally:
+        root.destroy()
+
+
+def test_language_selector_persists_preference_and_warns(monkeypatch, gui_app):
+    app, root = gui_app
+    saved = []
+    shown = []
+    monkeypatch.setattr(eqsl_gui, "save_prefs", lambda prefs: saved.append(prefs) or True)
+    monkeypatch.setattr(
+        eqsl_gui.messagebox,
+        "showinfo",
+        lambda *args, **kwargs: shown.append((args, kwargs)),
+    )
+    app.language_var.set(app._t("Español"))
+    app._on_language_change()
+    assert app.language_pref == "es"
+    assert saved and saved[-1]["language"] == "es"
+    assert shown and shown[-1][1]["parent"] is root
+    assert "Reinicia" in shown[-1][0][1]
+
+
+def test_help_dialog_lists_shortcuts(monkeypatch, gui_app):
+    app, root = gui_app
+    shown = []
+    monkeypatch.setattr(
+        eqsl_gui.messagebox,
+        "showinfo",
+        lambda *args, **kwargs: shown.append((args, kwargs)),
+    )
+    app._show_help()
+    assert shown and shown[-1][1]["parent"] is root
+    assert "Ctrl+Return" in shown[-1][0][1]
+
+
+def test_safe_geometry_rejects_tiny_and_offscreen(gui_app):
+    app, _root = gui_app
+    assert app._safe_geometry("800x600+10+10") == "800x600+10+10"
+    assert app._safe_geometry("10x10+0+0") is None
+    assert app._safe_geometry("800x600+99999+99999") is None
+    assert app._safe_geometry("not-a-geometry") is None

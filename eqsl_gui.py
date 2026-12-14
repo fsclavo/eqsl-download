@@ -40,6 +40,7 @@ from eqsl_core import (
     validate_local_paths,
 )
 import eqsl_download
+from eqsl_i18n import language_label, resolve_language, translate
 
 APP_NAME = "eQSL Card Downloader"
 APP_VERSION = get_version()
@@ -55,6 +56,7 @@ PREFS_KEYS = (
     "from",
     "to",
     "geometry",
+    "language",
 )
 
 
@@ -104,74 +106,92 @@ def save_prefs(prefs: dict, path: Optional[Path] = None) -> bool:
         return False
 
 
-def format_summary(summary: dict) -> str:
+def format_summary(summary: dict, language: str = "en") -> str:
     """Human-readable end-of-run summary for the GUI dialog."""
+
+    def tr(text: str, **kwargs) -> str:
+        return translate(text, language, **kwargs)
+
     dest = summary.get("dest", "")
     if summary.get("kind") == "validate":
-        title = "Validation cancelled." if summary.get("cancelled") else "Validation finished."
-        return (
-            f"{title}\n\n"
-            f"Valid: {summary.get('ok', 0)}\n"
-            f"Corrupt: {summary.get('corrupt', 0)}\n"
-            f"Total: {summary.get('total', 0)}\n\n"
-            f"Folder:\n{dest}"
+        title = (
+            tr("Validation cancelled.") if summary.get("cancelled") else tr("Validation finished.")
+        )
+        return tr(
+            "{title}\n\nValid: {ok}\nCorrupt: {corrupt}\nTotal: {total}\n\nFolder:\n{dest}",
+            title=title,
+            ok=summary.get("ok", 0),
+            corrupt=summary.get("corrupt", 0),
+            total=summary.get("total", 0),
+            dest=dest,
         )
     if summary.get("kind") == "normalize":
         if summary.get("cancelled"):
-            title = "Extension normalization cancelled."
+            title = tr("Extension normalization cancelled.")
         elif summary.get("dry_run"):
-            title = "Extension normalization preview (nothing was renamed)."
+            title = tr("Extension normalization preview (nothing was renamed).")
         else:
-            title = "Extension normalization finished."
-        return (
-            f"{title}\n\n"
-            f"Checked: {summary.get('checked', 0)}\n"
-            f"Renamed: {summary.get('renamed', 0)}\n"
-            f"Would rename: {summary.get('would_rename', 0)}\n"
-            f"Already OK: {summary.get('ok', 0)}\n"
-            f"Conflicts: {summary.get('conflicts', 0)}\n"
-            f"Unsupported: {summary.get('unsupported', 0)}\n"
-            f"Invalid: {summary.get('invalid', 0)}\n"
-            f"Unreadable: {summary.get('unreadable', 0)}\n"
-            f"Errors: {summary.get('errors', 0)}\n\n"
-            f"Folder:\n{dest}"
+            title = tr("Extension normalization finished.")
+        return tr(
+            "{title}\n\nChecked: {checked}\nRenamed: {renamed}\nWould rename: {would_rename}\n"
+            "Already OK: {ok}\nConflicts: {conflicts}\nUnsupported: {unsupported}\n"
+            "Invalid: {invalid}\nUnreadable: {unreadable}\nErrors: {errors}\n\nFolder:\n{dest}",
+            title=title,
+            checked=summary.get("checked", 0),
+            renamed=summary.get("renamed", 0),
+            would_rename=summary.get("would_rename", 0),
+            ok=summary.get("ok", 0),
+            conflicts=summary.get("conflicts", 0),
+            unsupported=summary.get("unsupported", 0),
+            invalid=summary.get("invalid", 0),
+            unreadable=summary.get("unreadable", 0),
+            errors=summary.get("errors", 0),
+            dest=dest,
         )
     if summary.get("kind") == "no_qso":
-        return f"No QSOs were found for the selected date range.\n\nFolder:\n{dest}"
+        return tr("No QSOs were found for the selected date range.\n\nFolder:\n{dest}", dest=dest)
     failure_note = ""
     if summary.get("failures_error"):
-        failure_note = f"\n\nFailure list error:\n{summary['failures_error']}"
+        failure_note = tr("\n\nFailure list error:\n{error}", error=summary["failures_error"])
     elif summary.get("failures_file"):
-        failure_note = f"\n\nFailure list:\n{summary['failures_file']}"
+        failure_note = tr("\n\nFailure list:\n{path}", path=summary["failures_file"])
 
     if summary.get("dry_run"):
-        return (
-            "Download preview (nothing was downloaded).\n\n"
-            f"Pending: {summary.get('pending', 0)}\n"
-            f"Skipped (already valid): {summary.get('skipped', 0)}\n"
-            f"Corrupt found: {summary.get('corrupt', 0)}\n"
-            f"Total unique: {summary.get('total', 0)}\n\n"
-            f"Folder:\n{dest}"
+        return tr(
+            "Download preview (nothing was downloaded).\n\nPending: {pending}\n"
+            "Skipped (already valid): {skipped}\nCorrupt found: {corrupt}\n"
+            "Total unique: {total}\n\nFolder:\n{dest}",
+            pending=summary.get("pending", 0),
+            skipped=summary.get("skipped", 0),
+            corrupt=summary.get("corrupt", 0),
+            total=summary.get("total", 0),
+            dest=dest,
         )
     if summary.get("cancelled"):
-        return (
-            "Download cancelled.\n\n"
-            f"Downloaded: {summary.get('downloaded', 0)}\n"
-            f"Pending: {summary.get('pending', 0)}\n"
-            f"Skipped (already valid): {summary.get('skipped', 0)}\n"
-            f"Corrupt found: {summary.get('corrupt', 0)}\n"
-            f"Failed: {summary.get('failed', 0)}\n"
-            f"Total unique: {summary.get('total', 0)}\n\n"
-            f"Folder:\n{dest}{failure_note}"
+        return tr(
+            "Download cancelled.\n\nDownloaded: {downloaded}\nPending: {pending}\n"
+            "Skipped (already valid): {skipped}\nCorrupt found: {corrupt}\n"
+            "Failed: {failed}\nTotal unique: {total}\n\nFolder:\n{dest}{failure_note}",
+            downloaded=summary.get("downloaded", 0),
+            pending=summary.get("pending", 0),
+            skipped=summary.get("skipped", 0),
+            corrupt=summary.get("corrupt", 0),
+            failed=summary.get("failed", 0),
+            total=summary.get("total", 0),
+            dest=dest,
+            failure_note=failure_note,
         )
-    return (
-        "Download finished.\n\n"
-        f"Downloaded: {summary.get('downloaded', 0)}\n"
-        f"Skipped (already valid): {summary.get('skipped', 0)}\n"
-        f"Corrupt found: {summary.get('corrupt', 0)}\n"
-        f"Failed: {summary.get('failed', 0)}\n"
-        f"Total unique: {summary.get('total', 0)}\n\n"
-        f"Folder:\n{dest}{failure_note}"
+    return tr(
+        "Download finished.\n\nDownloaded: {downloaded}\n"
+        "Skipped (already valid): {skipped}\nCorrupt found: {corrupt}\n"
+        "Failed: {failed}\nTotal unique: {total}\n\nFolder:\n{dest}{failure_note}",
+        downloaded=summary.get("downloaded", 0),
+        skipped=summary.get("skipped", 0),
+        corrupt=summary.get("corrupt", 0),
+        failed=summary.get("failed", 0),
+        total=summary.get("total", 0),
+        dest=dest,
+        failure_note=failure_note,
     )
 
 
@@ -215,6 +235,8 @@ class EQSLCardGUI:
         self.busy = False
         self._close_requested = False
         self.prefs = load_prefs()
+        self.language_pref = str(self.prefs.get("language") or "auto")
+        self.language = resolve_language(self.language_pref)
 
         self._build_ui()
         self._apply_prefs()
@@ -224,8 +246,12 @@ class EQSLCardGUI:
         self.root.bind("<Control-q>", lambda _event: self._on_close())
         self.root.bind("<Control-Return>", lambda _event: self._on_download())
         self.root.bind("<Control-s>", lambda _event: self._save_log())
+        self.root.bind("<F1>", lambda _event: self._show_help())
         self.root.bind("<Escape>", lambda _event: self._on_cancel())
         self.root.after(100, self._drain_queue)
+
+    def _t(self, text: str, **kwargs) -> str:
+        return translate(text, self.language, **kwargs)
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
@@ -246,25 +272,38 @@ class EQSLCardGUI:
 
         header = ttk.Frame(outer)
         header.grid(row=0, column=0, sticky="ew")
+        language_frame = ttk.Frame(header)
+        language_frame.pack(anchor="e")
+        ttk.Label(language_frame, text=self._t("Language:")).pack(side="left")
+        self.language_var = tk.StringVar(value=self._t(language_label(self.language_pref)))
+        self.language_combo = ttk.Combobox(
+            language_frame,
+            textvariable=self.language_var,
+            values=[self._t("Auto"), self._t("English"), self._t("Español")],
+            state="readonly",
+            width=12,
+        )
+        self.language_combo.pack(side="left", padx=(6, 0))
+        self.language_combo.bind("<<ComboboxSelected>>", self._on_language_change)
         ttk.Label(header, text=APP_NAME, style="Header.TLabel").pack(anchor="w")
         ttk.Label(header, text=f"v{APP_VERSION}", style="Sub.TLabel").pack(anchor="w")
         ttk.Label(
             header,
-            text="Download your eQSL.cc QSL cards as images",
+            text=self._t("Download your eQSL.cc QSL cards as images"),
             style="Sub.TLabel",
         ).pack(anchor="w")
 
         # ---- Credentials ----
-        cred = ttk.LabelFrame(outer, text="eQSL credentials", padding=10)
+        cred = ttk.LabelFrame(outer, text=self._t("eQSL credentials"), padding=10)
         cred.grid(row=1, column=0, sticky="ew", pady=(10, 0))
         cred.columnconfigure(1, weight=1)
 
-        ttk.Label(cred, text="Callsign:").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Label(cred, text=self._t("Callsign:")).grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.callsign_var = tk.StringVar()
         self.callsign_entry = ttk.Entry(cred, textvariable=self.callsign_var)
         self.callsign_entry.grid(row=0, column=1, sticky="ew")
 
-        ttk.Label(cred, text="Password:").grid(
+        ttk.Label(cred, text=self._t("Password:")).grid(
             row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 0)
         )
         self.password_var = tk.StringVar()
@@ -276,12 +315,12 @@ class EQSLCardGUI:
         self.pass_entry.grid(row=0, column=0, sticky="ew")
         ttk.Checkbutton(
             pass_frame,
-            text="Show",
+            text=self._t("Show"),
             variable=self.show_pass_var,
             command=self._toggle_password,
         ).grid(row=0, column=1, padx=(6, 0))
 
-        ttk.Label(cred, text="QTH (optional):").grid(
+        ttk.Label(cred, text=self._t("QTH (optional):")).grid(
             row=2, column=0, sticky="w", padx=(0, 8), pady=(6, 0)
         )
         self.qth_var = tk.StringVar()
@@ -289,14 +328,14 @@ class EQSLCardGUI:
         self.qth_entry.grid(row=2, column=1, sticky="ew", pady=(6, 0))
 
         # ---- Date range ----
-        rng = ttk.LabelFrame(outer, text="QSO date range", padding=10)
+        rng = ttk.LabelFrame(outer, text=self._t("QSO date range"), padding=10)
         rng.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         rng.columnconfigure(3, weight=1)
 
         self.date_mode_var = tk.StringVar(value="year")
         self.year_radio = ttk.Radiobutton(
             rng,
-            text="Full year",
+            text=self._t("Full year"),
             value="year",
             variable=self.date_mode_var,
             command=self._update_date_mode,
@@ -308,7 +347,7 @@ class EQSLCardGUI:
 
         self.range_radio = ttk.Radiobutton(
             rng,
-            text="From:",
+            text=self._t("From:"),
             value="range",
             variable=self.date_mode_var,
             command=self._update_date_mode,
@@ -318,42 +357,42 @@ class EQSLCardGUI:
         self.from_entry = ttk.Entry(rng, textvariable=self.from_var, width=12)
         self.from_entry.grid(row=0, column=3, sticky="w", padx=(6, 10))
 
-        ttk.Label(rng, text="To:").grid(row=0, column=4, sticky="w")
+        ttk.Label(rng, text=self._t("To:")).grid(row=0, column=4, sticky="w")
         self.to_var = tk.StringVar(value=date.today().strftime("%Y-%m-%d"))
         self.to_entry = ttk.Entry(rng, textvariable=self.to_var, width=12)
         self.to_entry.grid(row=0, column=5, sticky="w", padx=(6, 0))
 
-        ttk.Label(rng, text="Date format: YYYY-MM-DD", style="Sub.TLabel").grid(
+        ttk.Label(rng, text=self._t("Date format: YYYY-MM-DD"), style="Sub.TLabel").grid(
             row=1, column=0, columnspan=6, sticky="w", pady=(6, 0)
         )
 
         # ---- Destination ----
-        dest = ttk.LabelFrame(outer, text="Destination folder", padding=10)
+        dest = ttk.LabelFrame(outer, text=self._t("Destination folder"), padding=10)
         dest.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         dest.columnconfigure(0, weight=1)
         self.dest_var = tk.StringVar(value=str(_default_dest()))
         self.dest_entry = ttk.Entry(dest, textvariable=self.dest_var)
         self.dest_entry.grid(row=0, column=0, sticky="ew")
-        self.choose_btn = ttk.Button(dest, text="Choose…", command=self._choose_dest)
+        self.choose_btn = ttk.Button(dest, text=self._t("Choose…"), command=self._choose_dest)
         self.choose_btn.grid(row=0, column=1, padx=(8, 0))
-        self.open_btn = ttk.Button(dest, text="Open", command=self._open_dest)
+        self.open_btn = ttk.Button(dest, text=self._t("Open"), command=self._open_dest)
         self.open_btn.grid(row=0, column=2, padx=(8, 0))
 
         # ---- Download options ----
-        options = ttk.LabelFrame(outer, text="Download options", padding=10)
+        options = ttk.LabelFrame(outer, text=self._t("Download options"), padding=10)
         options.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         self.force_var = tk.BooleanVar(value=False)
         self.only_missing_var = tk.BooleanVar(value=False)
         self.force_check = ttk.Checkbutton(
             options,
-            text="Force re-download (ignore valid files)",
+            text=self._t("Force re-download (ignore valid files)"),
             variable=self.force_var,
             command=self._on_force_toggle,
         )
         self.force_check.grid(row=0, column=0, sticky="w", padx=(0, 20))
         self.only_missing_check = ttk.Checkbutton(
             options,
-            text="Only missing (leave corrupt files untouched)",
+            text=self._t("Only missing (leave corrupt files untouched)"),
             variable=self.only_missing_var,
             command=self._on_only_missing_toggle,
         )
@@ -361,7 +400,7 @@ class EQSLCardGUI:
         self.preview_var = tk.BooleanVar(value=False)
         self.preview_check = ttk.Checkbutton(
             options,
-            text="Preview only (no download or rename)",
+            text=self._t("Preview only (no download or rename)"),
             variable=self.preview_var,
         )
         self.preview_check.grid(row=0, column=2, sticky="w", padx=(20, 0))
@@ -369,22 +408,26 @@ class EQSLCardGUI:
         # ---- Actions ----
         actions = ttk.Frame(outer)
         actions.grid(row=5, column=0, sticky="ew", pady=(12, 0))
-        self.download_btn = ttk.Button(actions, text="Download cards", command=self._on_download)
+        self.download_btn = ttk.Button(
+            actions, text=self._t("Download cards"), command=self._on_download
+        )
         self.download_btn.pack(side="left")
-        self.validate_btn = ttk.Button(actions, text="Validate folder", command=self._on_validate)
+        self.validate_btn = ttk.Button(
+            actions, text=self._t("Validate folder"), command=self._on_validate
+        )
         self.validate_btn.pack(side="left", padx=(8, 0))
         self.normalize_btn = ttk.Button(
-            actions, text="Normalize extensions", command=self._on_normalize
+            actions, text=self._t("Normalize extensions"), command=self._on_normalize
         )
         self.normalize_btn.pack(side="left", padx=(8, 0))
         self.cancel_btn = ttk.Button(
-            actions, text="Stop", command=self._on_cancel, state="disabled"
+            actions, text=self._t("Stop"), command=self._on_cancel, state="disabled"
         )
         self.cancel_btn.pack(side="left", padx=(8, 0))
-        ttk.Button(actions, text="Save log…", command=self._save_log).pack(
+        ttk.Button(actions, text=self._t("Save log…"), command=self._save_log).pack(
             side="right", padx=(0, 8)
         )
-        ttk.Button(actions, text="Quit", command=self._on_close).pack(side="right")
+        ttk.Button(actions, text=self._t("Quit"), command=self._on_close).pack(side="right")
 
         # ---- Progress + log ----
         prog = ttk.Frame(outer)
@@ -392,10 +435,10 @@ class EQSLCardGUI:
         prog.columnconfigure(0, weight=1)
         self.progress = ttk.Progressbar(prog, mode="determinate", maximum=100)
         self.progress.grid(row=0, column=0, sticky="ew")
-        self.status_var = tk.StringVar(value="Ready.")
+        self.status_var = tk.StringVar(value=self._t("Ready."))
         ttk.Label(prog, textvariable=self.status_var).grid(row=1, column=0, sticky="w", pady=(4, 0))
 
-        log_frame = ttk.LabelFrame(outer, text="Log", padding=6)
+        log_frame = ttk.LabelFrame(outer, text=self._t("Log"), padding=6)
         log_frame.grid(row=7, column=0, sticky="nsew", pady=(10, 0))
         outer.rowconfigure(7, weight=1)
         log_frame.rowconfigure(0, weight=1)
@@ -438,15 +481,33 @@ class EQSLCardGUI:
             self.from_var.set(str(p["from"]))
         if p.get("to"):
             self.to_var.set(str(p["to"]))
+        if hasattr(self, "language_var"):
+            self.language_var.set(self._t(language_label(self.language_pref)))
         geometry = p.get("geometry")
-        if isinstance(geometry, str) and re.fullmatch(r"\d+x\d+(?:[+-]-?\d+){0,2}", geometry):
+        safe_geometry = self._safe_geometry(geometry) if isinstance(geometry, str) else None
+        if safe_geometry is not None:
             try:
-                self.root.geometry(geometry)
+                self.root.geometry(safe_geometry)
             except tk.TclError:
                 self.root.geometry("820x720")
         else:
             self.root.geometry("820x720")
         self._update_date_mode()
+
+    def _safe_geometry(self, geometry: str) -> Optional[str]:
+        match = re.fullmatch(r"(\d+)x(\d+)(?:([+-]\d+)([+-]\d+))?", geometry)
+        if not match:
+            return None
+        width, height = int(match.group(1)), int(match.group(2))
+        x = int(match.group(3)) if match.group(3) else None
+        y = int(match.group(4)) if match.group(4) else None
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        if width < 720 or height < 560 or width > screen_w or height > screen_h:
+            return None
+        if x is not None and (x < 0 or y < 0 or x > screen_w - 100 or y > screen_h - 100):
+            return None
+        return geometry
 
     def _current_prefs(self) -> dict:
         geometry = ""
@@ -463,6 +524,7 @@ class EQSLCardGUI:
             "from": self.from_var.get().strip(),
             "to": self.to_var.get().strip(),
             "geometry": geometry,
+            "language": self.language_pref,
         }
 
     def _set_icon(self) -> None:
@@ -475,6 +537,33 @@ class EQSLCardGUI:
                     return
                 except tk.TclError:
                     pass
+
+    def _on_language_change(self, _event=None) -> None:
+        choices = {
+            self._t("Auto"): "auto",
+            self._t("English"): "en",
+            self._t("Español"): "es",
+        }
+        self.language_pref = choices.get(self.language_var.get(), "auto")
+        save_prefs(self._current_prefs())
+        messagebox.showinfo(
+            APP_NAME,
+            translate(
+                "Restart the application to apply the language change.",
+                resolve_language(self.language_pref),
+            ),
+            parent=self.root,
+        )
+
+    def _show_help(self) -> None:
+        messagebox.showinfo(
+            self._t("Keyboard shortcuts"),
+            self._t(
+                "Ctrl+Return: start download\nCtrl+S: save log\n"
+                "Escape: cancel\nCtrl+Q: quit\nF1: this help"
+            ),
+            parent=self.root,
+        )
 
     def _toggle_password(self) -> None:
         self.pass_entry.configure(show="" if self.show_pass_var.get() else "*")
@@ -502,7 +591,7 @@ class EQSLCardGUI:
     def _choose_dest(self) -> None:
         initial = Path(self.dest_var.get() or str(Path.home())).expanduser()
         chosen = filedialog.askdirectory(
-            title="Choose destination folder",
+            title=self._t("Choose destination folder"),
             initialdir=str(initial),
             parent=self.root,
         )
@@ -525,10 +614,13 @@ class EQSLCardGUI:
 
     def _save_log(self) -> None:
         chosen = filedialog.asksaveasfilename(
-            title="Save log",
+            title=self._t("Save log"),
             parent=self.root,
             defaultextension=".txt",
-            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+            filetypes=[
+                (self._t("Text files"), "*.txt"),
+                (self._t("All files"), "*.*"),
+            ],
         )
         if not chosen:
             return
@@ -569,12 +661,16 @@ class EQSLCardGUI:
         if self.date_mode_var.get() == "year":
             raw = self.year_var.get().strip()
             if not re.fullmatch(r"[0-9]{4}", raw):
-                messagebox.showerror(APP_NAME, "Enter a valid 4-digit year.", parent=self.root)
+                messagebox.showerror(
+                    APP_NAME, self._t("Enter a valid 4-digit year."), parent=self.root
+                )
                 return None
             year = int(raw)
             if not 1900 <= year <= 2100:
                 messagebox.showerror(
-                    APP_NAME, "Enter a year between 1900 and 2100.", parent=self.root
+                    APP_NAME,
+                    self._t("Enter a year between 1900 and 2100."),
+                    parent=self.root,
                 )
                 return None
             return date(year, 1, 1), date(year, 12, 31)
@@ -584,7 +680,7 @@ class EQSLCardGUI:
         except ValueError:
             messagebox.showerror(
                 APP_NAME,
-                "Invalid dates. Use the YYYY-MM-DD format.",
+                self._t("Invalid dates. Use the YYYY-MM-DD format."),
                 parent=self.root,
             )
             return None
@@ -604,10 +700,10 @@ class EQSLCardGUI:
         password = self.password_var.get()
         qth = self.qth_var.get().strip()
         if not callsign:
-            messagebox.showerror(APP_NAME, "Enter your callsign.", parent=self.root)
+            messagebox.showerror(APP_NAME, self._t("Enter your callsign."), parent=self.root)
             return
         if not password:
-            messagebox.showerror(APP_NAME, "Enter your password.", parent=self.root)
+            messagebox.showerror(APP_NAME, self._t("Enter your password."), parent=self.root)
             return
         dates = self._resolve_dates()
         if dates is None:
@@ -623,8 +719,16 @@ class EQSLCardGUI:
         only_missing = bool(self.only_missing_var.get())
         preview = bool(self.preview_var.get())
         self._log("")
-        mode = " preview" if preview else ""
-        self._log(f"=== Download{mode} {dates[0]} .. {dates[1]} -> {dest} ===")
+        mode = self._t(" preview") if preview else ""
+        self._log(
+            self._t(
+                "=== Download{mode} {start} .. {end} -> {dest} ===",
+                mode=mode,
+                start=dates[0],
+                end=dates[1],
+                dest=dest,
+            )
+        )
         self._start_worker(
             self._download_worker,
             callsign,
@@ -642,13 +746,24 @@ class EQSLCardGUI:
             return
         dest = Path(self.dest_var.get().strip() or _default_dest()).expanduser()
         if not dest.is_dir():
-            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}", parent=self.root)
+            messagebox.showerror(
+                APP_NAME,
+                self._t("The folder does not exist:\n{dest}", dest=dest),
+                parent=self.root,
+            )
             return
         dates = self._resolve_dates()
         if dates is None:
             return
         self._log("")
-        self._log(f"=== Local validation {dates[0]} .. {dates[1]} -> {dest} ===")
+        self._log(
+            self._t(
+                "=== Local validation {start} .. {end} -> {dest} ===",
+                start=dates[0],
+                end=dates[1],
+                dest=dest,
+            )
+        )
         self._start_worker(self._validate_worker, dest, dates)
 
     def _on_normalize(self) -> None:
@@ -656,25 +771,39 @@ class EQSLCardGUI:
             return
         dest = Path(self.dest_var.get().strip() or _default_dest()).expanduser()
         if not dest.is_dir():
-            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}", parent=self.root)
+            messagebox.showerror(
+                APP_NAME,
+                self._t("The folder does not exist:\n{dest}", dest=dest),
+                parent=self.root,
+            )
             return
         preview = bool(self.preview_var.get())
         if not preview and not messagebox.askyesno(
             APP_NAME,
-            f"Rename card files whose extension does not match their content?\n\nFolder:\n{dest}",
+            self._t(
+                "Rename card files whose extension does not match their content?"
+                "\n\nFolder:\n{dest}",
+                dest=dest,
+            ),
             parent=self.root,
         ):
             return
         self._log("")
-        mode = " (preview)" if preview else ""
-        self._log(f"=== Normalize extensions{mode} -> {dest} ===")
+        mode = self._t(" (preview)") if preview else ""
+        self._log(
+            self._t(
+                "=== Normalize extensions{mode} -> {dest} ===",
+                mode=mode,
+                dest=dest,
+            )
+        )
         self._start_worker(self._normalize_worker, dest, preview)
 
     def _on_cancel(self) -> None:
         if self.busy:
             self.cancel_event.set()
-            self.status_var.set("Cancelling…")
-            self._log("Cancellation requested (stops after the current step).")
+            self.status_var.set(self._t("Cancelling…"))
+            self._log(self._t("Cancellation requested (stops after the current step)."))
 
     def _start_worker(self, target, *args) -> None:
         self.cancel_event.clear()
@@ -686,7 +815,10 @@ class EQSLCardGUI:
             try:
                 target(*args)
             except Exception as exc:  # noqa: BLE001 - guarantee a terminal message
-                message = f"Unexpected error: {sanitize_error(str(exc))}"
+                message = self._t(
+                    "Unexpected error: {message}",
+                    message=sanitize_error(str(exc)),
+                )
                 self._emit("error", message)
 
         self.worker = threading.Thread(target=run_guarded, daemon=True)
@@ -705,11 +837,14 @@ class EQSLCardGUI:
     def _validate_worker(self, dest: Path, dates: tuple[date, date]) -> None:
         try:
             paths = list_local_images(dest, dates[0], dates[1])
-            self._emit("log", f"image files in range: {len(paths)}")
+            self._emit(
+                "log",
+                self._t("image files in range: {count}", count=len(paths)),
+            )
             if not paths:
                 self._emit(
                     "done",
-                    "Validation: no files to check in the selected range.",
+                    self._t("Validation: no files to check in the selected range."),
                     {"kind": "validate", "ok": 0, "corrupt": 0, "total": 0, "dest": str(dest)},
                 )
                 return
@@ -730,23 +865,36 @@ class EQSLCardGUI:
                 }
                 self._emit(
                     "done",
-                    f"Validation cancelled — checked={ok + corrupt} of {len(paths)}",
+                    self._t(
+                        "Validation cancelled — checked={checked} of {total}",
+                        checked=ok + corrupt,
+                        total=len(paths),
+                    ),
                     summary,
                 )
                 return
             for name in sorted(corrupt_names):
-                self._emit("log", f"  CORRUPT: {name}")
+                self._emit("log", self._t("  CORRUPT: {name}", name=name))
             mismatches = [
                 (p.name, want) for p in paths if (want := extension_mismatch(p)) is not None
             ]
             for name, want in mismatches:
                 self._emit(
                     "log",
-                    f"  EXTENSION: {name} -> {want} (use --normalize-extensions)",
+                    self._t(
+                        "  EXTENSION: {name} -> {want} (use --normalize-extensions)",
+                        name=name,
+                        want=want,
+                    ),
                 )
             self._emit(
                 "done",
-                f"Validation finished — ok={ok} corrupt={corrupt} total={len(paths)}",
+                self._t(
+                    "Validation finished — ok={ok} corrupt={corrupt} total={total}",
+                    ok=ok,
+                    corrupt=corrupt,
+                    total=len(paths),
+                ),
                 {
                     "kind": "validate",
                     "ok": ok,
@@ -756,13 +904,18 @@ class EQSLCardGUI:
                 },
             )
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
-            self._emit("error", f"Validation error: {sanitize_error(str(exc))}")
+            self._emit(
+                "error",
+                self._t("Validation error: {message}", message=sanitize_error(str(exc))),
+            )
 
     def _normalize_worker(self, dest: Path, dry_run: bool = False) -> None:
         try:
             self._emit(
                 "status",
-                "Previewing image extensions…" if dry_run else "Normalizing image extensions…",
+                self._t(
+                    "Previewing image extensions…" if dry_run else "Normalizing image extensions…"
+                ),
             )
             stats = normalize_extensions(
                 dest,
@@ -778,27 +931,43 @@ class EQSLCardGUI:
                 summary["cancelled"] = True
                 self._emit(
                     "done",
-                    f"Normalization cancelled — checked={stats['checked']} "
-                    f"renamed={stats['renamed']}",
+                    self._t(
+                        "Normalization cancelled — checked={checked} renamed={renamed}",
+                        checked=stats["checked"],
+                        renamed=stats["renamed"],
+                    ),
                     summary,
                 )
                 return
             if dry_run:
                 self._emit(
                     "done",
-                    f"Preview finished — would_rename={stats.get('would_rename', 0)} "
-                    f"conflicts={stats['conflicts']} errors={stats['errors']}",
+                    self._t(
+                        "Preview finished — would_rename={would_rename} "
+                        "conflicts={conflicts} errors={errors}",
+                        would_rename=stats.get("would_rename", 0),
+                        conflicts=stats["conflicts"],
+                        errors=stats["errors"],
+                    ),
                     summary,
                 )
                 return
             self._emit(
                 "done",
-                f"Normalization finished — renamed={stats['renamed']} "
-                f"conflicts={stats['conflicts']} errors={stats['errors']}",
+                self._t(
+                    "Normalization finished — renamed={renamed} "
+                    "conflicts={conflicts} errors={errors}",
+                    renamed=stats["renamed"],
+                    conflicts=stats["conflicts"],
+                    errors=stats["errors"],
+                ),
                 summary,
             )
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
-            self._emit("error", f"Normalization error: {sanitize_error(str(exc))}")
+            self._emit(
+                "error",
+                self._t("Normalization error: {message}", message=sanitize_error(str(exc))),
+            )
 
     def _download_worker(
         self,
@@ -839,20 +1008,30 @@ class EQSLCardGUI:
             if result.cancelled:
                 self._emit(
                     "done",
-                    f"Cancelled — downloaded={result.downloaded} of {result.total} "
-                    f"(pending={result.pending}, failed={result.failed_count})",
+                    self._t(
+                        "Cancelled — downloaded={downloaded} of {total} "
+                        "(pending={pending}, failed={failed})",
+                        downloaded=result.downloaded,
+                        total=result.total,
+                        pending=result.pending,
+                        failed=result.failed_count,
+                    ),
                     summary,
                 )
                 return
             if result.total == 0:
                 summary["kind"] = "no_qso"
-                self._emit("done", "No QSOs in the selected range.", summary)
+                self._emit("done", self._t("No QSOs in the selected range."), summary)
                 return
             if dry_run:
                 summary["dry_run"] = True
                 self._emit(
                     "done",
-                    f"Preview finished — pending={result.pending} total={result.total}",
+                    self._t(
+                        "Preview finished — pending={pending} total={total}",
+                        pending=result.pending,
+                        total=result.total,
+                    ),
                     summary,
                 )
                 return
@@ -864,26 +1043,38 @@ class EQSLCardGUI:
             ):
                 self._emit(
                     "done",
-                    "Nothing pending: everything is downloaded and valid.",
+                    self._t("Nothing pending: everything is downloaded and valid."),
                     summary,
                 )
                 return
             self._emit(
                 "done",
-                f"Download finished — new={result.downloaded} valid={result.skipped} "
-                f"failed={result.failed_count} total={result.total}",
+                self._t(
+                    "Download finished — new={downloaded} valid={skipped} "
+                    "failed={failed} total={total}",
+                    downloaded=result.downloaded,
+                    skipped=result.skipped,
+                    failed=result.failed_count,
+                    total=result.total,
+                ),
                 summary,
             )
         except EQSLNoQSOError:
             self._emit(
                 "done",
-                "No QSOs found for the selected date range.",
+                self._t("No QSOs found for the selected date range."),
                 {"kind": "no_qso", "dest": str(dest)},
             )
         except (requests.RequestException, EQSLError, OSError) as exc:
             self._emit("error", _sanitize_for_display(str(exc), password))
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
-            self._emit("error", f"Unexpected error: {_sanitize_for_display(str(exc), password)}")
+            self._emit(
+                "error",
+                self._t(
+                    "Unexpected error: {message}",
+                    message=_sanitize_for_display(str(exc), password),
+                ),
+            )
 
     # ------------------------------------------------------------ queue pump
     def _drain_queue(self) -> None:
@@ -912,8 +1103,8 @@ class EQSLCardGUI:
                     if summary is not None and not self._close_requested:
                         messagebox.showinfo(APP_NAME, format_summary(summary), parent=self.root)
                 elif kind == "error":
-                    self._log("ERROR: " + msg[1])
-                    self.status_var.set("Error.")
+                    self._log(self._t("ERROR: {message}", message=msg[1]))
+                    self.status_var.set(self._t("Error."))
                     self._set_busy(False)
                     if not self._close_requested:
                         messagebox.showerror(APP_NAME, msg[1], parent=self.root)
@@ -926,21 +1117,21 @@ class EQSLCardGUI:
 
     def _finish_close(self) -> None:
         if not save_prefs(self._current_prefs()):
-            self._log("Warning: could not save preferences.")
+            self._log(self._t("Warning: could not save preferences."))
         self.root.destroy()
 
     def _on_close(self) -> None:
         if self.busy:
             if not messagebox.askyesno(
                 APP_NAME,
-                "A task is running. Cancel and quit?",
+                self._t("A task is running. Cancel and quit?"),
                 parent=self.root,
             ):
                 return
             self._close_requested = True
             self.cancel_event.set()
-            self.status_var.set("Cancelling — waiting for the current step to finish…")
-            self._log("Cancellation requested (stops after the current step).")
+            self.status_var.set(self._t("Cancelling — waiting for the current step to finish…"))
+            self._log(self._t("Cancellation requested (stops after the current step)."))
             return
         self._finish_close()
 
@@ -952,12 +1143,17 @@ def main() -> int:
         if sys.stdout is None:
             # Windowed Windows build: there is no console to print to. Do not
             # silently run the CLI; explain that this build is GUI-only.
+            prefs = load_prefs()
+            language = resolve_language(str(prefs.get("language") or "auto"))
             root = tk.Tk()
             root.withdraw()
             _configure_dialog_font(root)
             messagebox.showinfo(
                 APP_NAME,
-                "This build is GUI-only. Run the application without arguments.",
+                translate(
+                    "This build is GUI-only. Run the application without arguments.",
+                    language,
+                ),
                 parent=root,
             )
             root.destroy()
