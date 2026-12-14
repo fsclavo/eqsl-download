@@ -267,8 +267,8 @@ golden HTML fixtures for the scraper, the CLI (`--validate-only`, `--dry-run`,
 and saved preferences. Property-based tests with Hypothesis cover arbitrary ADIF text,
 length-prefixed records, path-safe filenames and image-validator invariants.
 Fault-injection tests cover network exceptions, HTTP status failures, disk
-write/destination errors and corrupt payloads. CI enforces **≥93% on
-`eqsl_core`**, **≥93% on `eqsl_download`** and **≥80% on `eqsl_gui`**.
+write/destination errors and corrupt payloads. CI enforces **≥95% on
+`eqsl_core`**, **≥95% on `eqsl_download`** and **≥85% on `eqsl_gui`**.
 
 ## Mutation testing
 

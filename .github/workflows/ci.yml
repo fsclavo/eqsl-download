@@ -62,8 +62,8 @@ jobs:
       - name: Enforce coverage thresholds
         shell: bash
         run: |
-          python -m coverage report --include="eqsl_core.py" --fail-under=93
-          python -m coverage report --include="eqsl_download.py" --fail-under=93
+          python -m coverage report --include="eqsl_core.py" --fail-under=95
+          python -m coverage report --include="eqsl_download.py" --fail-under=95
 
   gui:
     name: GUI tests (${{ matrix.os }}, py3.13)
@@ -120,7 +120,7 @@ jobs:
           else
             PY=python
           fi
-          "$PY" -m coverage report --include="eqsl_gui.py" --fail-under=80
+          "$PY" -m coverage report --include="eqsl_gui.py" --fail-under=85
 
   package:
     name: Build Linux packages

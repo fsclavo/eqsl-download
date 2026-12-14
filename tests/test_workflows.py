@@ -40,10 +40,10 @@ def test_ci_is_homogeneous_across_supported_platforms():
     ]
     runs = "\n".join(step.get("run", "") for step in data["jobs"]["gui"]["steps"])
     assert "--cov=eqsl_gui" in runs
-    assert "--fail-under=80" in runs
+    assert "--fail-under=85" in runs
     assert "tkinter.Tk()" in runs
     test_runs = "\n".join(step.get("run", "") for step in data["jobs"]["test"]["steps"])
-    assert "--fail-under=93" in test_runs
+    assert "--fail-under=95" in test_runs
 
 
 def test_ci_permissions_are_read_only():
