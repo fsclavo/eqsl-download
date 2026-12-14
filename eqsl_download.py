@@ -398,8 +398,11 @@ def run_validate_only(args: argparse.Namespace, log: Logger) -> int:
         for name in sorted(corrupt_names):
             log(f"    {name}")
 
+    corrupt_set = set(corrupt_names)
     mismatches = [
-        (path.name, want) for path in paths if (want := extension_mismatch(path)) is not None
+        (path.name, want)
+        for path in paths
+        if path.name not in corrupt_set and (want := extension_mismatch(path)) is not None
     ]
     if mismatches:
         log(f"  extension mismatches ({len(mismatches)}) - run --normalize-extensions to fix:")
@@ -499,6 +502,10 @@ def main() -> int:
             if password:
                 message = message.replace(password, "***")
             log.error(message)
+            return 1
+        except KeyboardInterrupt:
+            progress.finish()
+            log.summary("Cancelled by user.")
             return 1
         progress.finish()
 

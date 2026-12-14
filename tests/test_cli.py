@@ -557,3 +557,22 @@ def test_quiet_download_prints_summary_only(monkeypatch, tmp_path, sample_adif, 
     assert eqsl_download.main() == 0
     out = capsys.readouterr().out
     assert "Done. downloaded=2" in out
+
+
+def test_validate_only_does_not_suggest_normalize_for_corrupt_file(tmp_path):
+    (tmp_path / "LU1-20240101_0000-X-20m-FT8.png").write_bytes(b"\xff\xd8\xff\xe0broken")
+    proc = _run_cli("--validate-only", "--dest", str(tmp_path))
+    assert proc.returncode == 1
+    assert "corrupt" in proc.stdout.lower()
+    assert "extension mismatches" not in proc.stdout
+
+
+def test_keyboard_interrupt_is_reported_cleanly(monkeypatch, tmp_path, sample_adif, capsys):
+    _patch_download_run(monkeypatch, tmp_path, sample_adif)
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(eqsl_download, "run_download", interrupt)
+    assert eqsl_download.main() == 1
+    assert "Cancelled by user." in capsys.readouterr().out

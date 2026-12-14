@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -1037,3 +1038,39 @@ def test_normalize_worker_dry_run_preview(monkeypatch, gui_app, tmp_path):
     assert done and "Preview finished" in done[-1][1]
     assert done[-1][2]["dry_run"] is True
     assert "preview" in eqsl_gui.format_summary(done[-1][2]).lower()
+
+
+def test_save_log_writes_file(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+    target = tmp_path / "gui.log"
+    app._log("hello log")
+    monkeypatch.setattr(eqsl_gui.filedialog, "asksaveasfilename", lambda **kwargs: str(target))
+    app._save_log()
+    assert target.read_text(encoding="utf-8") == "hello log\n"
+    assert str(target) in app.status_var.get()
+
+
+def test_save_log_cancel_and_error(monkeypatch, gui_app, tmp_path):
+    app, root = gui_app
+    monkeypatch.setattr(eqsl_gui.filedialog, "asksaveasfilename", lambda **kwargs: "")
+    app._save_log()  # cancel is a no-op
+
+    errors = []
+    monkeypatch.setattr(
+        eqsl_gui.filedialog,
+        "asksaveasfilename",
+        lambda **kwargs: str(tmp_path / "gui.log"),
+    )
+    monkeypatch.setattr(
+        Path,
+        "write_text",
+        lambda self, data, encoding=None: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    monkeypatch.setattr(
+        eqsl_gui.messagebox,
+        "showerror",
+        lambda *args, **kwargs: errors.append((args, kwargs)),
+    )
+    app._save_log()
+    assert errors and errors[-1][1]["parent"] is root
+    assert "disk full" in errors[-1][0][1]

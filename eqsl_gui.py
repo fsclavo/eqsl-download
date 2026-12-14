@@ -223,6 +223,7 @@ class EQSLCardGUI:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Control-q>", lambda _event: self._on_close())
         self.root.bind("<Control-Return>", lambda _event: self._on_download())
+        self.root.bind("<Control-s>", lambda _event: self._save_log())
         self.root.bind("<Escape>", lambda _event: self._on_cancel())
         self.root.after(100, self._drain_queue)
 
@@ -380,6 +381,9 @@ class EQSLCardGUI:
             actions, text="Stop", command=self._on_cancel, state="disabled"
         )
         self.cancel_btn.pack(side="left", padx=(8, 0))
+        ttk.Button(actions, text="Save log…", command=self._save_log).pack(
+            side="right", padx=(0, 8)
+        )
         ttk.Button(actions, text="Quit", command=self._on_close).pack(side="right")
 
         # ---- Progress + log ----
@@ -518,6 +522,23 @@ class EQSLCardGUI:
         self.log_text.insert("end", message + "\n")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
+
+    def _save_log(self) -> None:
+        chosen = filedialog.asksaveasfilename(
+            title="Save log",
+            parent=self.root,
+            defaultextension=".txt",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")],
+        )
+        if not chosen:
+            return
+        text = self.log_text.get("1.0", "end-1c").rstrip("\n")
+        try:
+            Path(chosen).expanduser().write_text(text + ("\n" if text else ""), encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror(APP_NAME, f"Could not save the log:\n{exc}", parent=self.root)
+            return
+        self.status_var.set(f"Log saved to {chosen}")
 
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
