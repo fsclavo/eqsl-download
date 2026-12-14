@@ -37,6 +37,7 @@ GET_EQSL = f"{BASE}/qslcard/GeteQSL.cfm"
 
 # Official limit is slower than 6/min; 11s ≈ 5.4/min.
 GET_DELAY_SEC = 11
+MIN_GET_DELAY_SEC = 10
 THROTTLE_WAIT_SEC = 20
 DEFAULT_SCAN_WORKERS = max(1, min(8, os.cpu_count() or 4))
 
@@ -927,6 +928,10 @@ def make_session() -> requests.Session:
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
+    # GeteQSL is the rate-limited endpoint. Disable urllib3's automatic
+    # retries there: the download runner handles retries with paced waits so a
+    # 429/5xx cannot turn into a burst of requests within one delay interval.
+    session.mount(GET_EQSL, HTTPAdapter(max_retries=0))
     return session
 
 
@@ -955,6 +960,17 @@ def _validate_adif_response(response: requests.Response, password: str = "") -> 
             f"Downloaded ADIF response was HTML, not an ADIF file. Server response: {snippet}"
         )
     if not re.search(r"<[A-Za-z][A-Za-z0-9_]*(?::\d+)?(?::[A-Za-z])?>", body):
+        text = _visible_text(body)
+        lowered = text.lower()
+        if NO_QSO_RE.search(text):
+            raise EQSLNoQSOError(
+                "No QSOs were found for the selected date range (nothing to download)."
+            )
+        if AUTH_ERROR_RE.search(text) or ("username" in lowered and "password" in lowered):
+            raise EQSLAuthError(
+                "Login failed: eQSL rejected your callsign or password. "
+                "Check your credentials (and the QTH nickname, if set) and try again."
+            )
         raise EQSLError("Downloaded file does not look like an ADIF document.")
     return body
 

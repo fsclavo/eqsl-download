@@ -26,6 +26,7 @@ import requests
 from eqsl_core import (
     DEFAULT_SCAN_WORKERS,
     GET_DELAY_SEC,
+    MIN_GET_DELAY_SEC,
     EQSLError,
     EQSLNoQSOError,
     DownloadOptions,
@@ -307,7 +308,10 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=float(GET_DELAY_SEC),
         metavar="SECONDS",
-        help=f"Delay between GeteQSL calls in seconds (default: {GET_DELAY_SEC})",
+        help=(
+            f"Delay between GeteQSL calls in seconds "
+            f"(default: {GET_DELAY_SEC}, minimum: {MIN_GET_DELAY_SEC})"
+        ),
     )
     args = p.parse_args()
 
@@ -315,8 +319,8 @@ def parse_args() -> argparse.Namespace:
         p.error("--workers must be >= 1")
     if args.retries < 1:
         p.error("--retries must be >= 1")
-    if not math.isfinite(args.delay) or args.delay < 0:
-        p.error("--delay must be a finite value >= 0")
+    if not math.isfinite(args.delay) or args.delay < MIN_GET_DELAY_SEC:
+        p.error(f"--delay must be a finite value >= {MIN_GET_DELAY_SEC} seconds")
 
     if args.validate_only and args.normalize_extensions:
         p.error("--validate-only and --normalize-extensions are mutually exclusive.")

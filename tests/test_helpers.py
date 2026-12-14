@@ -244,3 +244,36 @@ def test_cli_progress_bar_is_ascii_safe(monkeypatch):
     rendered = bar._render(5, "card-name")
     rendered.encode("ascii")
     assert "#" in rendered and "|" in rendered
+
+
+@pytest.mark.parametrize(("remaining", "expected"), [(60, "1m 00s"), (3600, "1h 00m")])
+def test_format_eta_boundaries(remaining, expected):
+    assert format_eta(remaining, delay_sec=1) == expected
+
+
+def test_write_failures_exact_content(tmp_path):
+    qso = QSO("W1AW", "20240101", "1200", "20m", "FT8")
+    out, error = write_failures(tmp_path, [("a.jpg", qso, "err1"), ("b.png", qso, "err2")])
+    assert error is None and out is not None
+    assert out.read_text(encoding="utf-8") == "a.jpg\nb.png\n"
+
+
+def test_download_one_forwards_all_arguments(monkeypatch, tmp_path):
+    captured = {}
+
+    def fake_download(*args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return True, "ok"
+
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
+    cancel = lambda: False  # noqa: E731
+    qso = QSO("W1AW", "20240101", "1200", "20m", "FT8")
+    ok, msg = eqsl_core._download_one("sess", "user", "pw", qso, tmp_path, "base", print, 3, cancel)
+    assert (ok, msg) == (True, "ok")
+    assert captured["args"][:6] == ("sess", "user", "pw", qso, tmp_path, "base")
+    assert captured["kwargs"] == {
+        "log": print,
+        "max_attempts": 3,
+        "should_cancel": cancel,
+    }

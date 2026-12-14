@@ -33,7 +33,7 @@ indent-style = "space"
 [tool.mutmut]
 source_paths = ["eqsl_core.py"]
 mutants_dir = "mutants"
-also_copy = ["VERSION"]
+also_copy = ["VERSION", "eqsl_download.py"]
 pytest_add_cli_args_test_selection = [
     "tests/test_adif.py",
     "tests/test_model.py",

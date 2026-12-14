@@ -421,3 +421,60 @@ def test_run_download_caps_collision_log_lines(monkeypatch, tmp_path):
     assert "12 filename collision group(s)" in joined
     assert joined.count("    collision:") == 10
     assert "... and 2 more collision(s)" in joined
+
+
+def test_download_result_as_summary_includes_all_fields(tmp_path):
+    qso = QSO("W1AW", "20240101", "1200", "20m", "FT8")
+    failures = tmp_path / "eqsl_failed_20240101.txt"
+    result = eqsl_core.DownloadResult(
+        downloaded=1,
+        skipped=2,
+        corrupt=3,
+        missing=4,
+        failed=[("a.jpg", qso, "boom")],
+        total=5,
+        pending=6,
+        cancelled=True,
+        failures_file=failures,
+        failures_error="err",
+    )
+    summary = result.as_summary(tmp_path)
+    assert summary == {
+        "kind": "download",
+        "downloaded": 1,
+        "skipped": 2,
+        "corrupt": 3,
+        "missing": 4,
+        "failed": 1,
+        "total": 5,
+        "pending": 6,
+        "cancelled": True,
+        "failures_file": str(failures),
+        "failures_error": "err",
+        "dest": str(tmp_path),
+    }
+
+
+def test_run_download_cancel_immediately_after_fetch(monkeypatch, tmp_path):
+    cancel = threading.Event()
+
+    def fake_fetch(*args, **kwargs):
+        cancel.set()
+        return "<EOH>\n<CALL:5>W1AW<QSO_DATE:8>20240101<TIME_ON:4>1200<BAND:3>20m<MODE:3>FT8<EOR>"
+
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", fake_fetch)
+    calls = []
+    monkeypatch.setattr(eqsl_core, "download_card", lambda *a, **k: calls.append(1))
+    result = run_download(
+        object(),
+        "LU1ABC",
+        "pw",
+        "",
+        date(2024, 1, 1),
+        date(2024, 12, 31),
+        tmp_path,
+        _options(),
+        should_cancel=cancel.is_set,
+    )
+    assert result.cancelled is True
+    assert calls == []

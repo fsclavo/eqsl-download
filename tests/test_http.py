@@ -289,7 +289,7 @@ def test_download_card_error_response(requests_mock, tmp_path):
     qso = QSO("W1AW", "20240315", "1423", "20m", "FT8")
     ok, msg = download_card(make_session(), "user", "pass", qso, tmp_path, "x")
     assert ok is False
-    assert "Error" in msg
+    assert "Invalid login" in msg
 
 
 def test_download_card_no_image_url(requests_mock, tmp_path, monkeypatch):
@@ -419,3 +419,19 @@ def test_download_card_rejects_unsupported_format(requests_mock, tmp_path):
     assert ok is False
     assert "Unsupported image format" in msg
     assert not any(tmp_path.iterdir())
+
+
+def test_geteqsl_adapter_disables_automatic_retries():
+    session = make_session()
+    assert session.get_adapter(GET_EQSL).max_retries.total == 0
+    inbox_adapter = session.get_adapter(DOWNLOAD_INBOX)
+    assert inbox_adapter.max_retries.total == eqsl_core.RETRY_TOTAL
+
+
+@pytest.mark.slow
+def test_geteqsl_503_does_not_retry_automatically(http_server, monkeypatch):
+    url, state = http_server([503, 200])
+    monkeypatch.setattr(eqsl_core, "GET_EQSL", url)
+    response = make_session().get(url, timeout=5)
+    assert response.status_code == 503
+    assert state["count"] == 1

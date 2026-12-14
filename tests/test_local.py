@@ -154,3 +154,10 @@ def test_classify_and_list_support_jpeg_extension(write_file, jpeg_bytes):
     status, name, _ = classify_local_file(base, _qso("W1AW", "20240315"), path.parent)
     assert status == "ok"
     assert name == base
+
+
+def test_list_local_images_accepts_only_from_or_only_to(write_file, jpeg_bytes):
+    dest = write_file(NAME_A, jpeg_bytes).parent
+    write_file(NAME_B, jpeg_bytes)
+    assert [p.name for p in list_local_images(dest, d_from=date(2024, 3, 16))] == [NAME_B]
+    assert [p.name for p in list_local_images(dest, d_to=date(2024, 3, 15))] == [NAME_A]

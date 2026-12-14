@@ -145,10 +145,11 @@ def _patch_download_run(monkeypatch, tmp_path, adif_text, *extra_argv):
             "--dest",
             str(tmp_path),
             "--delay",
-            "0",
+            str(eqsl_core.GET_DELAY_SEC),
             *extra_argv,
         ],
     )
+    monkeypatch.setattr(eqsl_core, "_sleep_with_cancel", lambda seconds, should_cancel: True)
     monkeypatch.setattr(eqsl_download, "resolve_credentials", lambda args: ("LU1ABC", "pw", ""))
     monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", lambda *a, **k: adif_text)
 
@@ -273,13 +274,13 @@ def test_new_cli_flags(monkeypatch):
         "--retries",
         "3",
         "--delay",
-        "0",
+        "12",
     )
     assert args.callsign == "LU1ABC"
     assert args.qth == "Home"
     assert args.password_stdin is True
     assert args.retries == 3
-    assert args.delay == 0.0
+    assert args.delay == 12.0
 
 
 @pytest.mark.parametrize(
@@ -287,6 +288,8 @@ def test_new_cli_flags(monkeypatch):
     [
         ("--year", "2024", "--retries", "0"),
         ("--year", "2024", "--delay", "-1"),
+        ("--year", "2024", "--delay", "0"),
+        ("--year", "2024", "--delay", "9.9"),
     ],
 )
 def test_bad_retries_or_delay(monkeypatch, argv):

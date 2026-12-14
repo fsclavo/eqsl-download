@@ -8,7 +8,10 @@
 Personal toolkit that downloads [eQSL.cc](https://www.eqsl.cc) QSL card images
 for a QSO date range, using the official **DownloadInBox** and **GeteQSL**
 endpoints. It skips valid local files, re-downloads corrupt ones, and
-rate-limits GeteQSL to stay under the site's ~6 requests/minute limit.
+rate-limits GeteQSL to stay under the site's ~6 requests/minute limit. The
+CLI rejects unsafe `--delay` values below 10 seconds, and `GeteQSL` requests
+do not use automatic transport retries so retries always go through the paced
+runner.
 
 It ships in several shapes, all backed by the same core:
 
@@ -120,7 +123,7 @@ On download runs you will be prompted for:
 | `--qth NAME` | QTH nickname (optional; suppresses the prompt when given) |
 | `--password-stdin` | Read the password from the first line of stdin (non-interactive) |
 | `--retries N` | Attempts per card on throttle / no-image (default: `2`) |
-| `--delay SECONDS` | Delay between GeteQSL calls (default: `11`) |
+| `--delay SECONDS` | Delay between GeteQSL calls (default: `11`; minimum: `10`) |
 | `--quiet` | Suppress progress bars and step messages (errors + final summary still print) |
 | `--version` | Print the version and exit |
 

@@ -169,6 +169,7 @@ def test_mutation_selection_includes_runner_tests():
     assert "tests/test_fault_injection.py" in selected
     assert "tests/test_hardening.py" in selected
     assert "eqsl_gui" in data["tool"]["coverage"]["run"]["source"]
+    assert "eqsl_download.py" in data["tool"]["mutmut"]["also_copy"]
 
 
 def test_mutation_tool_is_pinned():

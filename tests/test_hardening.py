@@ -353,8 +353,11 @@ def test_normalize_honours_cancel_and_backup_is_not_overwritten(tmp_path, png_by
     assert archive_other_variants(tmp_path, "card", keep) == [old]
     old.write_bytes(b"second")
     archive_other_variants(tmp_path, "card", keep)
+    old.write_bytes(b"third")
+    archive_other_variants(tmp_path, "card", keep)
     assert (tmp_path / "card.jpg.bak").read_bytes() == b"first"
     assert (tmp_path / "card.jpg.bak.1").read_bytes() == b"second"
+    assert (tmp_path / "card.jpg.bak.2").read_bytes() == b"third"
 
 
 def test_full_image_validation_accepts_mpo_jpeg_variant():
@@ -367,3 +370,127 @@ def test_full_image_validation_accepts_mpo_jpeg_variant():
     assert eqsl_core.detect_image_kind(data) == "jpeg"
     assert eqsl_core._is_valid_jpeg_bytes(data) is True
     assert eqsl_core._is_valid_image_bytes(data) is True
+
+
+def test_sleep_with_cancel_zero_seconds_honours_cancel():
+    assert _sleep_with_cancel(0.0, lambda: False) is True
+    assert _sleep_with_cancel(0.0, lambda: True) is False
+
+
+def test_download_card_cancelled_during_no_image_wait(requests_mock, tmp_path, monkeypatch):
+    monkeypatch.setattr(eqsl_core, "_sleep_with_cancel", lambda seconds, cancel: False)
+    requests_mock.get(GET_EQSL, text="<html>no image</html>")
+    ok, message = download_card(
+        make_session(), "u", "p", QSO_UNDER_TEST, tmp_path, "card", throttle_wait=1
+    )
+    assert (ok, message) == (False, "Cancelled")
+
+
+def test_download_card_default_max_attempts_is_two(requests_mock, tmp_path, monkeypatch):
+    monkeypatch.setattr(eqsl_core, "_sleep_with_cancel", lambda seconds, cancel: True)
+    requests_mock.get(GET_EQSL, text="<html>no image</html>")
+    ok, _ = download_card(make_session(), "u", "p", QSO_UNDER_TEST, tmp_path, "card")
+    assert ok is False
+    assert requests_mock.call_count == 2
+
+
+def test_download_card_error_message_extracts_error_text(requests_mock, tmp_path):
+    requests_mock.get(GET_EQSL, text="<html>Error: Invalid login details</html>")
+    ok, message = download_card(
+        make_session(), "u", "p", QSO_UNDER_TEST, tmp_path, "card", max_attempts=1
+    )
+    assert ok is False
+    assert "Invalid login details" in message
+
+
+def test_download_card_empty_base_name_falls_back(requests_mock, tmp_path, png_bytes):
+    requests_mock.get(GET_EQSL, text=f'<html><img src="{IMG_URL}"></html>')
+    requests_mock.get(IMG_URL, content=png_bytes)
+    ok, _ = download_card(make_session(), "u", "p", QSO_UNDER_TEST, tmp_path, "")
+    assert ok is True
+    assert (tmp_path / "card.png").exists()
+
+
+def test_sanitize_name_part_strips_trailing_dots_and_spaces():
+    assert eqsl_core._sanitize_name_part("  name. . ") == "name"
+    assert eqsl_core.sanitize_call("  lu1abc. ") == "LU1ABC"
+
+
+def test_full_validation_rejects_structurally_valid_but_undecodable_jpeg():
+    synthetic_jpeg = b"\xff\xd8\xff\xda\x00\x02\x00\x11\xff\x00\x22\xff\xd9"
+    assert eqsl_core._is_valid_jpeg_bytes(synthetic_jpeg) is True
+    assert _is_valid_image_bytes(synthetic_jpeg) is False
+
+
+def test_full_validation_pixel_limit_boundary_and_one_pixel_image(monkeypatch):
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1, 1), color=(1, 2, 3)).save(buf, format="PNG")
+    tiny_png = buf.getvalue()
+    monkeypatch.setattr(eqsl_core, "MAX_IMAGE_PIXELS", 1)
+    assert _is_valid_image_bytes(tiny_png) is True
+    monkeypatch.setattr(eqsl_core, "MAX_IMAGE_PIXELS", 0)
+    assert _is_valid_image_bytes(tiny_png) is False
+
+
+def test_validate_adif_rejects_whitespace_and_visible_empty_html(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text=f'<a href="{ADIF_URL}">Your ADIF log file has been built</a>',
+    )
+    requests_mock.get(ADIF_URL, text="   \n")
+    with pytest.raises(EQSLError, match="empty"):
+        fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
+
+
+def test_validate_adif_html_without_visible_text(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text=f'<a href="{ADIF_URL}">Your ADIF log file has been built</a>',
+    )
+    requests_mock.get(ADIF_URL, text="<html><body><script>x</script></body></html>")
+    with pytest.raises(EQSLError, match="empty response"):
+        fetch_inbox_adif(make_session(), "u", "pw", "", date(2024, 1, 1), date(2024, 12, 31))
+
+
+def test_validate_adif_html_uppercase_is_detected(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text=f'<a href="{ADIF_URL}">Your ADIF log file has been built</a>',
+    )
+    requests_mock.get(ADIF_URL, text="<HTML><BODY>Maintenance</BODY></HTML>")
+    with pytest.raises(EQSLError, match="HTML"):
+        fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
+
+
+@pytest.mark.parametrize("text", ["<html>username field only</html>", "<html>password only</html>"])
+def test_validate_adif_html_requires_both_username_and_password(requests_mock, text):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text=f'<a href="{ADIF_URL}">Your ADIF log file has been built</a>',
+    )
+    requests_mock.get(ADIF_URL, text=text)
+    with pytest.raises(EQSLError) as excinfo:
+        fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
+    assert not isinstance(excinfo.value, EQSLAuthError)
+
+
+def test_fetch_official_auth_phrase_on_second_download(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text=f'<a href="{ADIF_URL}">Your ADIF log file has been built</a>',
+    )
+    requests_mock.get(ADIF_URL, text="Error: No match on eQSL_User/eQSL_Pswd")
+    with pytest.raises(EQSLAuthError):
+        fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
+
+
+def test_make_session_retry_flags():
+    retry = make_session().get_adapter("https://example.com").max_retries
+    assert retry.respect_retry_after_header is True
+    assert retry.raise_on_status is False
+
+
+def test_download_options_boundary_values_accepted():
+    assert DownloadOptions(retries=1, delay=0, workers=1).retries == 1

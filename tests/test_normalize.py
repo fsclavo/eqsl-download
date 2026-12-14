@@ -120,3 +120,28 @@ def test_replace_error_is_reported_not_fatal(tmp_path, png_bytes, monkeypatch):
     assert stats["errors"] == 1
     assert stats["renamed"] == 0
     assert original.exists()
+
+
+def test_counts_accumulate_across_multiple_files(tmp_path, jpeg_bytes, png_bytes):
+    # Two renamed PNG-as-JPG, two ok JPEG, two invalid, two unsupported.
+    for i in range(2):
+        (tmp_path / f"LU1-2024031{i}_0000-A-20m-FT8.jpg").write_bytes(png_bytes)
+        (tmp_path / f"LU1-2024032{i}_0000-B-20m-FT8.jpg").write_bytes(jpeg_bytes)
+        (tmp_path / f"LU1-2024033{i}_0000-C-20m-FT8.jpg").write_bytes(b"\xff\xd8\xffbroken")
+        (tmp_path / f"LU1-2024034{i}_0000-D-20m-FT8.jpg").write_bytes(b"GIF89a" + b"\0" * 20)
+    stats = normalize_extensions(tmp_path)
+    assert stats["renamed"] == 2
+    assert stats["ok"] == 2
+    assert stats["invalid"] == 2
+    assert stats["unsupported"] == 2
+    assert stats["checked"] == 8
+
+
+def test_cancel_stops_before_processing_second_file(tmp_path, png_bytes):
+    files = [tmp_path / f"LU1-2024031{i}_0000-A-20m-FT8.jpg" for i in range(2)]
+    for path in files:
+        path.write_bytes(png_bytes)
+    calls = iter([False, True])
+    stats = normalize_extensions(tmp_path, should_cancel=lambda: next(calls))
+    assert stats["checked"] == 1
+    assert stats["renamed"] == 1
