@@ -27,8 +27,8 @@ mkdir -p "$BUILD"
 
 echo ">> Creating build virtualenv"
 "$PY" -m venv "$VENV"
-"$VENV/bin/python" -m pip install --quiet --upgrade pip
-"$VENV/bin/python" -m pip install --quiet -r "$ROOT/requirements-build.txt"
+"$VENV/bin/python" -m pip install --quiet --require-hashes -r "$ROOT/requirements-build.lock"
+"$VENV/bin/python" -m pip check
 
 echo ">> Checking tkinter availability"
 if ! "$VENV/bin/python" -c "import tkinter" 2>/dev/null; then

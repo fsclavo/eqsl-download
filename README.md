@@ -216,7 +216,8 @@ eqsl_core.py            # shared logic (no UI): ADIF, validation, HTTP, scan
 eqsl_download.py        # CLI front-end
 eqsl_gui.py             # Tkinter GUI front-end (eQSL Card Downloader)
 VERSION                 # single source of truth for the version
-requirements-build.txt  # pinned PyInstaller/Pillow versions for frozen builds
+requirements-build.txt  # human-readable list of pinned build dependencies
+requirements-build.lock # hashed Linux x86_64/aarch64 + Windows x64 build lock
 requirements-qa.txt     # optional mutation-testing tooling
 assets/                 # generated app icons (PNG + ICO)
 packaging/
@@ -305,7 +306,8 @@ All builds are wired for CI (`.github/workflows/release.yml`):
   lands in `Releases/`.
 
 Both Linux builds share `packaging/linux/build_bundle.sh`. Build dependencies
-are pinned in `requirements-build.txt`, and `appimagetool` is pinned to 1.9.1
+are pinned in `requirements-build.txt` and installed through the hashed
+`requirements-build.lock` on Linux and Windows. `appimagetool` is pinned to 1.9.1
 for x86_64/aarch64 and verified against its SHA256 before use. Linux builds are
 native: PyInstaller does not cross-compile, so `ARCH` must match the build host.
 The local build needs Python 3.12+,

@@ -12,7 +12,7 @@ permissions:
 jobs:
   preflight:
     name: Validate version and tag
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -98,7 +98,7 @@ jobs:
   windows:
     name: Build Windows installer
     needs: [preflight, gate]
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -109,14 +109,15 @@ jobs:
           python-version: "3.13"
       - name: Install Python dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-build.txt
+          python -m pip install --require-hashes -r requirements-build.lock
+      - name: Check build dependency consistency
+        run: python -m pip check
       - name: Generate icons
         run: python packaging\make_icons.py
       - name: Build with PyInstaller
         run: pyinstaller packaging\windows\eqsl_win.spec --noconfirm --clean
       - name: Install Inno Setup
-        run: choco install innosetup --no-progress -y
+        run: choco install innosetup --version=6.7.1 --no-progress -y
       - name: Build installer
         shell: pwsh
         env:
@@ -155,7 +156,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [preflight, linux, windows]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write

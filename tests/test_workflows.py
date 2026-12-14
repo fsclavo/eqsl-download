@@ -30,7 +30,7 @@ def test_ci_has_expected_jobs():
 
 def test_ci_is_homogeneous_across_supported_platforms():
     data = _load("ci.yml")
-    platforms = {"ubuntu-latest", "windows-latest"}
+    platforms = {"ubuntu-24.04", "windows-2022"}
     assert set(data["jobs"]["test"]["strategy"]["matrix"]["os"]) == platforms
     assert set(data["jobs"]["gui"]["strategy"]["matrix"]["os"]) == platforms
     assert data["jobs"]["test"]["strategy"]["matrix"]["python-version"] == [
@@ -49,6 +49,37 @@ def test_ci_is_homogeneous_across_supported_platforms():
 def test_ci_permissions_are_read_only():
     data = _load("ci.yml")
     assert data["permissions"] == {"contents": "read"}
+
+
+def test_runner_images_are_pinned():
+    for workflow in WORKFLOWS.glob("*.yml"):
+        text = workflow.read_text(encoding="utf-8")
+        assert "ubuntu-latest" not in text, workflow.name
+        assert "windows-latest" not in text, workflow.name
+
+
+def test_build_tooling_is_pinned_and_no_pip_upgrade():
+    root = WORKFLOWS.parents[1]
+    for workflow in WORKFLOWS.glob("*.yml"):
+        text = workflow.read_text(encoding="utf-8")
+        assert "--upgrade pip" not in text, workflow.name
+    release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert "innosetup --version=6.7.1" in release
+    assert "innosetup --version=6.7.1" in ci
+    build_bundle = (root / "packaging" / "linux" / "build_bundle.sh").read_text(encoding="utf-8")
+    assert "--upgrade pip" not in build_bundle
+    assert "pip check" in build_bundle
+
+
+def test_runtime_dependencies_include_pinned_transitives():
+    root = WORKFLOWS.parents[1]
+    text = (root / "requirements.txt").read_text(encoding="utf-8")
+    for name in ("requests", "certifi", "charset-normalizer", "idna", "urllib3", "pillow"):
+        assert f"{name}==" in text
+    dev = (root / "requirements-dev.txt").read_text(encoding="utf-8")
+    for name in ("coverage", "iniconfig", "packaging", "pluggy", "pygments", "sortedcontainers"):
+        assert f"{name}==" in dev
 
 
 def test_release_builds_and_publishes_deb():
@@ -274,3 +305,18 @@ def test_mutation_baseline_is_versioned_and_consistent():
     assert baseline["total"] > 0
     assert 0 <= baseline["score"] <= 100
     assert abs(baseline["score"] - 100 * baseline["killed"] / baseline["total"]) < 0.01
+
+
+def test_build_lock_is_hashed_and_used_for_release_builds():
+    root = WORKFLOWS.parents[1]
+    lock = root / "requirements-build.lock"
+    text = lock.read_text(encoding="utf-8")
+    assert "--hash=sha256:" in text
+    assert "--require-hashes" in (root / "packaging" / "linux" / "build_bundle.sh").read_text(
+        encoding="utf-8"
+    )
+    for workflow in WORKFLOWS.glob("*.yml"):
+        for line in workflow.read_text(encoding="utf-8").splitlines():
+            if "pip install" in line and "requirements-build" in line:
+                assert "--require-hashes" in line, workflow.name
+                assert "requirements-build.lock" in line, workflow.name

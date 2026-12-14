@@ -11,7 +11,7 @@ permissions:
 jobs:
   mutmut:
     name: Mutation testing (eqsl_core)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -24,7 +24,6 @@ jobs:
 
       - name: Install QA dependencies
         run: |
-          python -m pip install --upgrade pip
           python -m pip install -r requirements-qa.txt
 
       - name: Run mutation testing
