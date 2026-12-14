@@ -23,7 +23,7 @@ def _isolate_gui_prefs(monkeypatch, tmp_path):
 
 
 def _require_display():
-    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
         pytest.skip("no display available")
 
 
@@ -228,11 +228,14 @@ def gui_app(monkeypatch):
     _require_display()
     monkeypatch.setattr(eqsl_gui, "load_prefs", lambda *a, **k: {})
     root = tk.Tk()
-    app = eqsl_gui.EQSLCardGUI(root)
     try:
+        app = eqsl_gui.EQSLCardGUI(root)
         yield app, root
     finally:
-        root.destroy()
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
 
 
 def _drain(app):
@@ -558,7 +561,9 @@ def test_normalize_worker_emits_summary(monkeypatch, gui_app, tmp_path):
         "unsupported": 0,
         "errors": 0,
     }
-    monkeypatch.setattr(eqsl_gui, "normalize_extensions", lambda dest, log=None: stats)
+    monkeypatch.setattr(
+        eqsl_gui, "normalize_extensions", lambda dest, log=None, should_cancel=None: stats
+    )
 
     app._normalize_worker(tmp_path)
 
@@ -585,3 +590,375 @@ def test_on_normalize_confirms_and_starts_worker(monkeypatch, gui_app, tmp_path)
 
     assert captured["target"] == app._normalize_worker
     assert captured["args"] == (tmp_path,)
+
+
+# ------------------------------------------------------------ extra GUI QA
+
+
+def _capture_dialogs(monkeypatch):
+    calls = {"info": [], "error": [], "ask": []}
+    monkeypatch.setattr(
+        eqsl_gui.messagebox,
+        "showinfo",
+        lambda *a, **k: calls["info"].append((a, k)),
+    )
+    monkeypatch.setattr(
+        eqsl_gui.messagebox,
+        "showerror",
+        lambda *a, **k: calls["error"].append((a, k)),
+    )
+    monkeypatch.setattr(
+        eqsl_gui.messagebox,
+        "askyesno",
+        lambda *a, **k: calls["ask"].append((a, k)) or True,
+    )
+    return calls
+
+
+def test_worker_exception_is_reported_and_unblocks_ui(monkeypatch, gui_app):
+    app, root = gui_app
+    monkeypatch.setattr(root, "after", lambda *a, **k: None)
+    calls = _capture_dialogs(monkeypatch)
+
+    def boom():
+        raise RuntimeError("unexpected worker failure")
+
+    app._start_worker(boom)
+    app.worker.join(2)
+    assert not app.worker.is_alive()
+    app._drain_queue()
+
+    assert app.busy is False
+    assert calls["error"]
+    assert "Unexpected error" in calls["error"][-1][0][1]
+    assert calls["error"][-1][1]["parent"] is root
+
+
+def test_download_worker_invalid_options_emits_error(gui_app, tmp_path, monkeypatch):
+    app, root = gui_app
+    monkeypatch.setattr(root, "after", lambda *a, **k: None)
+    app._download_worker(
+        "LU1ABC",
+        "pw",
+        "",
+        (eqsl_gui.date(2024, 1, 1), eqsl_gui.date(2024, 12, 31)),
+        tmp_path,
+        force=True,
+        only_missing=True,
+    )
+    errors = [m for m in _drain(app) if m[0] == "error"]
+    assert errors and "mutually exclusive" in errors[-1][1]
+
+
+def test_start_worker_real_thread_and_queue_pump(gui_app, monkeypatch):
+    app, root = gui_app
+    monkeypatch.setattr(root, "after", lambda *a, **k: None)
+
+    def target():
+        app._emit("status", "working")
+        app._emit("progress", 1, 2, "half")
+        app._emit("done", "finished", None)
+
+    app._start_worker(target)
+    app.worker.join(2)
+    assert not app.worker.is_alive()
+    assert app.busy is True
+    app._drain_queue()
+    assert app.busy is False
+    assert app.status_var.get() == "finished"
+
+
+def test_drain_queue_handles_all_message_types_and_parent(monkeypatch, gui_app):
+    app, root = gui_app
+    monkeypatch.setattr(root, "after", lambda *a, **k: None)
+    calls = _capture_dialogs(monkeypatch)
+    app._set_busy(True)
+    app.msg_queue.put(("log", "hello log"))
+    app.msg_queue.put(("status", "working"))
+    app.msg_queue.put(("progress", 3, 4, "almost"))
+    app._drain_queue()
+    assert "hello log" in app.log_text.get("1.0", "end")
+    assert app.status_var.get() == "almost"
+    app.msg_queue.put(("error", "boom"))
+    app._drain_queue()
+    assert app.busy is False
+    assert calls["error"][-1][1]["parent"] is root
+    app._set_busy(True)
+    summary = {"kind": "download", "cancelled": True, "pending": 1, "dest": "/tmp/x"}
+    app.msg_queue.put(("done", "Download cancelled", summary))
+    app._drain_queue()
+    assert app.busy is False
+    assert calls["info"] and calls["info"][-1][1]["parent"] is root
+
+
+def test_on_close_idle_saves_preferences_and_destroys(monkeypatch, gui_app):
+    app, root = gui_app
+    saved = []
+    destroyed = []
+    monkeypatch.setattr(eqsl_gui, "save_prefs", lambda prefs: saved.append(prefs) or True)
+    monkeypatch.setattr(root, "destroy", lambda: destroyed.append(True))
+
+    app._on_close()
+
+    assert saved and saved[0]["callsign"] == ""
+    assert destroyed == [True]
+
+
+def test_on_close_idle_warns_when_save_fails(monkeypatch, gui_app):
+    app, root = gui_app
+    destroyed = []
+    monkeypatch.setattr(eqsl_gui, "save_prefs", lambda prefs: False)
+    monkeypatch.setattr(root, "destroy", lambda: destroyed.append(True))
+
+    app._on_close()
+
+    assert destroyed == [True]
+    assert "could not save preferences" in app.log_text.get("1.0", "end")
+
+
+def test_on_close_busy_waits_for_worker_and_can_cancel_decision(monkeypatch, gui_app):
+    app, root = gui_app
+    monkeypatch.setattr(root, "after", lambda *a, **k: None)
+    saved = []
+    destroyed = []
+    monkeypatch.setattr(eqsl_gui, "save_prefs", lambda prefs: saved.append(prefs) or True)
+    monkeypatch.setattr(root, "destroy", lambda: destroyed.append(True))
+    calls = _capture_dialogs(monkeypatch)
+
+    app._set_busy(True)
+    app._on_close()
+    assert app._close_requested is True
+    assert app.cancel_event.is_set()
+    assert destroyed == []
+
+    # A "No" answer on a subsequent close attempt keeps the window open.
+    monkeypatch.setattr(eqsl_gui.messagebox, "askyesno", lambda *a, **k: False)
+    app._on_close()
+    assert app._close_requested is True
+
+    app.msg_queue.put(("done", "Cancelled", {"kind": "download", "cancelled": True}))
+    app._drain_queue()
+    assert destroyed == [True]
+    assert saved
+    assert calls["info"] == []  # no summary dialog while closing
+
+
+def test_default_dest_is_created_lazily(gui_app, tmp_path):
+    _app, _root = gui_app
+    assert not (tmp_path / "eQSL-Card-Downloader").exists()
+
+
+def test_apply_prefs_restores_widgets_and_uses_default_for_bad_geometry(monkeypatch):
+    _require_display()
+    monkeypatch.setattr(
+        eqsl_gui,
+        "load_prefs",
+        lambda *a, **k: {
+            "callsign": "LU1ABC",
+            "qth": "Home",
+            "dest": "/tmp/restored",
+            "date_mode": "range",
+            "year": "2024",
+            "from": "2024-01-01",
+            "to": "2024-06-30",
+            "geometry": "bad-geometry",
+        },
+    )
+    root = tk.Tk()
+    try:
+        app = eqsl_gui.EQSLCardGUI(root)
+        assert app.callsign_var.get() == "LU1ABC"
+        assert app.qth_var.get() == "Home"
+        assert app.dest_var.get() == "/tmp/restored"
+        assert app.date_mode_var.get() == "range"
+        assert app.from_var.get() == "2024-01-01"
+        assert str(app.from_entry["state"]) == "normal"
+        root.update_idletasks()
+        assert root.geometry().split("+")[0] == "820x720"
+    finally:
+        root.destroy()
+
+
+def test_resolve_dates_rejects_unicode_and_out_of_range(monkeypatch, gui_app):
+    app, root = gui_app
+    errors = []
+    monkeypatch.setattr(eqsl_gui.messagebox, "showerror", lambda *a, **k: errors.append((a, k)))
+    app.date_mode_var.set("year")
+    for raw in ("²²²²", "202", "20245", "abcd", "1899", "2101", "0000"):
+        app.year_var.set(raw)
+        assert app._resolve_dates() is None
+        assert errors[-1][1]["parent"] is root
+
+    app.date_mode_var.set("range")
+    for start, end in (
+        ("2024-13-01", "2024-12-31"),
+        ("2024-06-30", "2024-01-01"),
+        ("1899-01-01", "2024-01-01"),
+        ("2024-01-01", "2101-01-01"),
+    ):
+        app.from_var.set(start)
+        app.to_var.set(end)
+        assert app._resolve_dates() is None
+
+
+def test_busy_disables_all_inputs_and_date_toggle_respects_busy(gui_app):
+    app, _root = gui_app
+    app._set_busy(True)
+    for widget in (
+        app.download_btn,
+        app.validate_btn,
+        app.normalize_btn,
+        app.force_check,
+        app.only_missing_check,
+        app.callsign_entry,
+        app.qth_entry,
+        app.pass_entry,
+        app.dest_entry,
+        app.choose_btn,
+        app.open_btn,
+        app.year_radio,
+        app.range_radio,
+        app.year_entry,
+        app.from_entry,
+        app.to_entry,
+    ):
+        assert str(widget["state"]) == "disabled"
+    app.date_mode_var.set("range")
+    app._update_date_mode()
+    assert str(app.from_entry["state"]) == "disabled"
+    assert str(app.year_entry["state"]) == "disabled"
+
+    app._set_busy(False)
+    assert str(app.callsign_entry["state"]) == "normal"
+    assert str(app.from_entry["state"]) == "normal"
+    assert str(app.year_entry["state"]) == "disabled"
+
+
+def test_normalize_worker_cancels_between_files(monkeypatch, gui_app, tmp_path):
+    app, root = gui_app
+    monkeypatch.setattr(root, "after", lambda *a, **k: None)
+    stats = {
+        "checked": 1,
+        "renamed": 1,
+        "would_rename": 0,
+        "ok": 0,
+        "conflicts": 0,
+        "unsupported": 0,
+        "invalid": 0,
+        "unreadable": 0,
+        "errors": 0,
+    }
+
+    def fake_normalize(dest, log=None, should_cancel=None):
+        assert callable(should_cancel) and should_cancel() is False
+        app.cancel_event.set()
+        return stats
+
+    monkeypatch.setattr(eqsl_gui, "normalize_extensions", fake_normalize)
+    app._normalize_worker(tmp_path)
+    done = [m for m in _drain(app) if m[0] == "done"]
+    assert done and done[-1][2]["cancelled"] is True
+    assert "cancelled" in eqsl_gui.format_summary(done[-1][2]).lower()
+
+
+def test_validate_worker_error_is_sanitized(monkeypatch, gui_app, tmp_path):
+    app, _root = gui_app
+
+    def boom(*a, **k):
+        raise RuntimeError("failure Password=SUPERSECRET&UserName=LU1ABC")
+
+    monkeypatch.setattr(eqsl_gui, "list_local_images", boom)
+    app._validate_worker(tmp_path, (eqsl_gui.date(2024, 1, 1), eqsl_gui.date(2024, 12, 31)))
+    errors = [m for m in _drain(app) if m[0] == "error"]
+    assert errors
+    assert "SUPERSECRET" not in errors[-1][1]
+    assert "Password=***" in errors[-1][1]
+
+
+def test_open_dest_missing_and_open_failure_show_parented_errors(monkeypatch, gui_app, tmp_path):
+    app, root = gui_app
+    calls = _capture_dialogs(monkeypatch)
+    app.dest_var.set(str(tmp_path / "missing"))
+    app._open_dest()
+    assert calls["error"] and calls["error"][-1][1]["parent"] is root
+
+    monkeypatch.setattr(eqsl_gui, "open_path", lambda path: False)
+    app.dest_var.set(str(tmp_path))
+    app._open_dest()
+    assert len(calls["error"]) == 2
+    assert "Could not open" in calls["error"][-1][0][1]
+
+
+def test_open_path_linux_uses_double_dash_and_reports_failure(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(eqsl_gui.os, "name", "posix")
+    monkeypatch.setattr(eqsl_gui.sys, "platform", "linux")
+    monkeypatch.setattr(eqsl_gui.subprocess, "Popen", lambda args: calls.append(args) or object())
+    assert eqsl_gui.open_path(tmp_path) is True
+    assert calls == [["xdg-open", "--", str(tmp_path)]]
+
+    def boom(args):
+        raise OSError("xdg-open missing")
+
+    monkeypatch.setattr(eqsl_gui.subprocess, "Popen", boom)
+    assert eqsl_gui.open_path(tmp_path) is False
+
+
+def test_choose_dest_uses_parent_and_expanded_initialdir(monkeypatch, gui_app, tmp_path):
+    app, root = gui_app
+    captured = {}
+
+    def fake_ask(**kwargs):
+        captured.update(kwargs)
+        return str(tmp_path / "chosen")
+
+    monkeypatch.setattr(eqsl_gui.filedialog, "askdirectory", fake_ask)
+    app.dest_var.set("~/cards")
+    app._choose_dest()
+    assert captured["parent"] is root
+    assert "~" not in captured["initialdir"]
+    assert app.dest_var.get() == str(tmp_path / "chosen")
+
+
+def test_main_dispatches_cli_and_gui_only_branch(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["prog", "--version"])
+    monkeypatch.setattr(eqsl_gui.eqsl_download, "main", lambda: 7)
+    assert eqsl_gui.main() == 7
+
+    monkeypatch.setattr(sys, "argv", ["prog", "--help"])
+    monkeypatch.setattr(eqsl_gui.sys, "stdout", None)
+    fake_root = type(
+        "FakeRoot",
+        (),
+        {
+            "option_add": lambda self, *a: None,
+            "withdraw": lambda self: None,
+            "destroy": lambda self: None,
+        },
+    )()
+    monkeypatch.setattr(eqsl_gui.tk, "Tk", lambda **kwargs: fake_root)
+    calls = []
+    monkeypatch.setattr(eqsl_gui.messagebox, "showinfo", lambda *a, **k: calls.append((a, k)))
+    assert eqsl_gui.main() == 2
+    assert calls and calls[0][1]["parent"] is fake_root
+
+
+def test_main_starts_gui_when_no_arguments(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["prog"])
+    events = []
+
+    class FakeRoot:
+        def option_add(self, *a):
+            pass
+
+        def mainloop(self):
+            events.append("mainloop")
+
+        def destroy(self):
+            pass
+
+    fake_root = FakeRoot()
+    monkeypatch.setattr(eqsl_gui.tk, "Tk", lambda **kwargs: fake_root)
+    monkeypatch.setattr(eqsl_gui, "EQSLCardGUI", lambda root: events.append(("app", root)))
+    assert eqsl_gui.main() == 0
+    assert events == [("app", fake_root), "mainloop"]

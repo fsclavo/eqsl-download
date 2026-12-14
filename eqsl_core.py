@@ -8,12 +8,15 @@ or GUI output is emitted through optional callbacks so both the CLI
 
 from __future__ import annotations
 
+import io
+import math
 import multiprocessing
 import os
 import re
 import struct
 import sys
 import time
+import warnings
 import zlib
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -24,6 +27,7 @@ from typing import Callable, Optional
 from urllib.parse import urljoin
 
 import requests
+from PIL import Image
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -42,6 +46,9 @@ RETRY_BACKOFF_FACTOR = 0.5
 RETRY_STATUS_FORCELIST = (429, 500, 502, 503, 504)
 
 USER_AGENT = "fer-eqsl-downloader/1.0 (personal use; rate-limited)"
+
+# Refuse to fully decode images above this pixel count (decompression-bomb guard).
+MAX_IMAGE_PIXELS = 25_000_000
 
 # ``spawn`` is the portable choice and avoids forking a process that already
 # holds threads (the GUI runs its worker in a thread). Required for frozen
@@ -75,7 +82,7 @@ IMAGE_EXT_BY_KIND = {"jpeg": ".jpg", "png": ".png"}
 ALLOWED_EXT_BY_KIND = {"jpeg": (".jpg", ".jpeg"), "png": (".png",)}
 
 LOCAL_IMAGE_DATE_RE = re.compile(
-    r"^[^-]+-(\d{8})_\d{4}-.+\.(?:jpe?g|png)$",
+    r"^.+?-(\d{8})_\d{4}-.+\.(?:jpe?g|png)$",
     re.IGNORECASE,
 )
 # Backwards-compatible alias for older imports.
@@ -138,7 +145,35 @@ def sanitize_error(message: str) -> str:
     return _SECRET_QUERY_RE.sub(lambda match: f"{match.group(1)}=***", message)
 
 
-def _raise_for_status(response: requests.Response) -> None:
+def _sanitize_exception(exc: BaseException, password: str = "") -> None:
+    """Redact secrets from an exception message and its attached URL objects."""
+    message = sanitize_error(str(exc))
+    if password:
+        message = message.replace(password, "***")
+    if exc.args:
+        exc.args = (message, *exc.args[1:])
+    else:
+        exc.args = (message,)
+
+    seen: set[int] = set()
+    response = getattr(exc, "response", None)
+    candidates = [getattr(exc, "request", None), response, getattr(response, "request", None)]
+    for obj in candidates:
+        if obj is None or id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        url = getattr(obj, "url", None)
+        if isinstance(url, str):
+            redacted = sanitize_error(url)
+            if password:
+                redacted = redacted.replace(password, "***")
+            try:
+                obj.url = redacted
+            except Exception:
+                pass
+
+
+def _raise_for_status(response: requests.Response, password: str = "") -> None:
     """``response.raise_for_status()`` with credential-like URL values redacted.
 
     The HTTP exception type is preserved so callers can still distinguish
@@ -147,8 +182,25 @@ def _raise_for_status(response: requests.Response) -> None:
     try:
         response.raise_for_status()
     except requests.HTTPError as exc:
-        exc.args = (sanitize_error(str(exc)),)
+        _sanitize_exception(exc, password)
         raise
+
+
+def _http_get(
+    session: requests.Session,
+    url: str,
+    *,
+    password: str = "",
+    **kwargs,
+) -> requests.Response:
+    """GET with credential redaction on both network and HTTP exceptions."""
+    try:
+        response = session.get(url, **kwargs)
+    except requests.RequestException as exc:
+        _sanitize_exception(exc, password)
+        raise
+    _raise_for_status(response, password)
+    return response
 
 
 def _resolve_adif_url(page_url: str, link: str) -> str:
@@ -196,10 +248,11 @@ class QSO:
         """Canonical QSO identity: filename without extension."""
         my = sanitize_call(mycall)
         their = sanitize_call(self.call)
-        band = self.band.lower()
-        mode = self.get_mode()
-        name = f"{my}-{self.qso_date}_{self.time_hhmm}-{their}-{band}-{mode}"
-        return name.replace("\\", "_").replace("/", "_")
+        band = _sanitize_name_part(self.band.lower())
+        mode = _sanitize_name_part(self.get_mode())
+        qso_date = _sanitize_name_part(self.qso_date)
+        time_hhmm = _sanitize_name_part(self.time_hhmm)
+        return f"{my}-{qso_date}_{time_hhmm}-{their}-{band}-{mode}"
 
     def filename(self, mycall: str) -> str:
         """Legacy helper; the real extension depends on the downloaded bytes."""
@@ -220,8 +273,8 @@ class DownloadOptions:
     def __post_init__(self) -> None:
         if self.retries < 1:
             raise ValueError("retries must be >= 1")
-        if self.delay < 0:
-            raise ValueError("delay must be >= 0")
+        if not math.isfinite(self.delay) or self.delay < 0:
+            raise ValueError("delay must be a finite value >= 0")
         if self.workers < 1:
             raise ValueError("workers must be >= 1")
         if self.force and self.only_missing:
@@ -265,8 +318,17 @@ class DownloadResult:
         }
 
 
+_INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+
+
+def _sanitize_name_part(value: str) -> str:
+    """Make a string safe as a filename component on Linux and Windows."""
+    cleaned = _INVALID_FILENAME_RE.sub("_", str(value))
+    return cleaned.strip(" .")
+
+
 def sanitize_call(call: str) -> str:
-    return call.upper().replace("\\", "_").replace("/", "_")
+    return _sanitize_name_part(call.upper())
 
 
 def _is_valid_jpeg_bytes(data: bytes) -> bool:
@@ -404,13 +466,35 @@ def detect_image_kind(data: bytes) -> str:
     return "unknown"
 
 
+def _decode_image_fully(data: bytes, kind: str) -> bool:
+    """Fully decode a JPEG/PNG with Pillow, with resource limits."""
+    expected = "JPEG" if kind == "jpeg" else "PNG"
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with Image.open(io.BytesIO(data)) as image:
+                if image.format != expected:
+                    return False
+                width, height = image.size
+                if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+                    return False
+                image.verify()
+            with Image.open(io.BytesIO(data)) as image:
+                if image.format != expected:
+                    return False
+                image.load()
+        return True
+    except Exception:
+        return False
+
+
 def _is_valid_image_bytes(data: bytes) -> bool:
-    """eQSL GeteQSL often serves PNG (URL ends in .PNG); also accept JPEG."""
+    """Validate JPEG/PNG structurally and by decoding the full pixel data."""
     kind = detect_image_kind(data)
     if kind == "jpeg":
-        return _is_valid_jpeg_bytes(data)
+        return _is_valid_jpeg_bytes(data) and _decode_image_fully(data, kind)
     if kind == "png":
-        return _is_valid_png_bytes(data)
+        return _is_valid_png_bytes(data) and _decode_image_fully(data, kind)
     return False
 
 
@@ -460,15 +544,30 @@ def _strip_image_extension(name: str) -> str:
     return name
 
 
+def _list_supported_images(dest_dir: Path) -> list[Path]:
+    """List supported image files case-insensitively, ignoring unreadable dirs."""
+    try:
+        entries = list(dest_dir.iterdir())
+    except OSError:
+        return []
+    files: list[Path] = []
+    for path in entries:
+        if path.suffix.lower() in IMAGE_EXTENSIONS:
+            files.append(path)
+    return sorted(files)
+
+
 def existing_image_paths(dest_dir: Path, base_name: str) -> list[Path]:
     """Return all existing files for a base name across supported extensions."""
-    base = _strip_image_extension(base_name)
+    base = _strip_image_extension(base_name).lower()
+    wanted = {base + ext for ext in IMAGE_EXTENSIONS}
     paths: list[Path] = []
-    for ext in IMAGE_EXTENSIONS:
-        candidate = dest_dir / (base + ext)
+    for path in _list_supported_images(dest_dir):
+        if path.name.lower() not in wanted:
+            continue
         try:
-            if candidate.is_file():
-                paths.append(candidate)
+            if path.is_file():
+                paths.append(path)
         except OSError:
             continue
     return paths
@@ -492,6 +591,10 @@ def archive_other_variants(
         if old == keep:
             continue
         backup = old.with_name(old.name + ".bak")
+        counter = 1
+        while backup.exists():
+            backup = old.with_name(f"{old.name}.bak.{counter}")
+            counter += 1
         try:
             os.replace(old, backup)
         except OSError as exc:
@@ -537,7 +640,8 @@ def parse_adif(text: str, log: Optional[LogFn] = None) -> list[QSO]:
         value = raw[:length] if length else raw.strip()
 
         if tag == "EOR":
-            if all(k in current for k in ("CALL", "QSO_DATE", "TIME_ON", "BAND", "MODE")):
+            required = ("CALL", "QSO_DATE", "TIME_ON", "BAND", "MODE")
+            if all(k in current and current[k].strip() for k in required):
                 records.append(
                     QSO(
                         call=current["CALL"].strip(),
@@ -554,6 +658,8 @@ def parse_adif(text: str, log: Optional[LogFn] = None) -> list[QSO]:
         else:
             current[tag] = value
 
+    if current:
+        skipped += 1
     if skipped:
         _log(log, f"  warning: skipped {skipped} incomplete ADIF record(s)")
     return records
@@ -583,7 +689,7 @@ def list_local_images(
     d_to: Optional[date] = None,
 ) -> list[Path]:
     """List supported image files; optional filter by QSO date in the name."""
-    files = sorted(path for ext in IMAGE_EXTENSIONS for path in dest_dir.glob("*" + ext))
+    files = _list_supported_images(dest_dir)
     if d_from is None and d_to is None:
         return files
 
@@ -613,6 +719,7 @@ def normalize_extensions(
     dest_dir: Path,
     dry_run: bool = False,
     log: Optional[LogFn] = None,
+    should_cancel: Optional[ShouldCancelFn] = None,
 ) -> dict[str, int]:
     """Rename card files whose extension does not match their real content.
 
@@ -630,8 +737,11 @@ def normalize_extensions(
         "unreadable": 0,
         "errors": 0,
     }
-    paths = sorted(path for ext in IMAGE_EXTENSIONS for path in dest_dir.glob("*" + ext))
+    paths = _list_supported_images(dest_dir)
     for path in paths:
+        if should_cancel and should_cancel():
+            _log(log, "  normalization cancelled")
+            break
         if not LOCAL_IMAGE_DATE_RE.match(path.name):
             continue
         stats["checked"] += 1
@@ -780,6 +890,35 @@ def make_session() -> requests.Session:
     return session
 
 
+def _validate_adif_response(response: requests.Response, password: str = "") -> str:
+    """Return the ADIF text only when the download looks like a valid ADIF body."""
+    body = response.text
+    if not body or not body.strip():
+        raise EQSLError("Downloaded ADIF file is empty (unexpected server response).")
+    looks_html = bool(re.match(r"\s*<(?:!doctype\s+html|html|body)\b", body[:2000], re.IGNORECASE))
+    if looks_html:
+        text = _visible_text(body)
+        lowered = text.lower()
+        if NO_QSO_RE.search(text):
+            raise EQSLNoQSOError(
+                "No QSOs were found for the selected date range (nothing to download)."
+            )
+        if AUTH_ERROR_RE.search(text) or ("username" in lowered and "password" in lowered):
+            raise EQSLAuthError(
+                "Login failed: eQSL rejected your callsign or password. "
+                "Check your credentials (and the QTH nickname, if set) and try again."
+            )
+        snippet = sanitize_error(text[:200] or "(empty response)")
+        if password:
+            snippet = snippet.replace(password, "***")
+        raise EQSLError(
+            f"Downloaded ADIF response was HTML, not an ADIF file. Server response: {snippet}"
+        )
+    if not re.search(r"<[A-Za-z][A-Za-z0-9_]*(?::\d+)?(?::[A-Za-z])?>", body):
+        raise EQSLError("Downloaded file does not look like an ADIF document.")
+    return body
+
+
 def fetch_inbox_adif(
     session: requests.Session,
     username: str,
@@ -804,8 +943,7 @@ def fetch_inbox_adif(
     _log(log, f"Downloading ADIF ({d_from} .. {d_to})")
     if progress:
         progress(0, 3, "requesting list")
-    r = session.get(DOWNLOAD_INBOX, params=params, timeout=120)
-    _raise_for_status(r)
+    r = _http_get(session, DOWNLOAD_INBOX, password=password, params=params, timeout=120)
     html = r.text
 
     if "Your ADIF log file has been built" not in html:
@@ -836,12 +974,12 @@ def fetch_inbox_adif(
     adif_url = _resolve_adif_url(r.url, m.group(1))
     if progress:
         progress(2, 3, "downloading file")
-    ar = session.get(adif_url, timeout=120)
-    _raise_for_status(ar)
+    ar = _http_get(session, adif_url, password=password, timeout=120)
+    adif_text = _validate_adif_response(ar, password)
     size_kb = max(1, len(ar.content) // 1024)
     if progress:
         progress(3, 3, f"{size_kb} KB")
-    return ar.text
+    return adif_text
 
 
 def extract_image_url(html: str, page_url: str) -> Optional[str]:
@@ -864,6 +1002,7 @@ def download_card(
     log: Optional[LogFn] = None,
     max_attempts: int = 2,
     throttle_wait: Optional[float] = None,
+    should_cancel: Optional[ShouldCancelFn] = None,
 ) -> tuple[bool, str]:
     """Fetch one card graphic and save it with its real extension.
 
@@ -886,14 +1025,16 @@ def download_card(
     wait = THROTTLE_WAIT_SEC if throttle_wait is None else throttle_wait
     attempts = max(1, int(max_attempts))
     for attempt in range(attempts):
-        r = session.get(GET_EQSL, params=params, timeout=60)
-        _raise_for_status(r)
+        if should_cancel and should_cancel():
+            return False, "Cancelled"
+        r = _http_get(session, GET_EQSL, password=password, params=params, timeout=60)
         html = r.text
 
         throttled = "Throttling invoked" in html
         if throttled:
             _log(log, f"Throttling detected; waiting {wait}s before continuing...")
-            time.sleep(wait)
+            if not _sleep_with_cancel(wait, should_cancel):
+                return False, "Cancelled"
 
         if "Error:" in html:
             err = re.search(r"Error:.*", html)
@@ -908,13 +1049,12 @@ def download_card(
             if attempt == 0 and attempts > 1:
                 # The throttle page may still contain the image; only sleep
                 # here when we have not already waited above.
-                if not throttled:
-                    time.sleep(wait)
+                if not throttled and not _sleep_with_cancel(wait, should_cancel):
+                    return False, "Cancelled"
                 continue
             return False, "No image URL in GeteQSL response"
 
-        ir = session.get(img_url, timeout=60)
-        _raise_for_status(ir)
+        ir = _http_get(session, img_url, password=password, timeout=60)
         content = ir.content
         if not content or len(content) < 100:
             return False, "Image download too small / empty"
@@ -927,17 +1067,22 @@ def download_card(
             return False, (f"Downloaded image failed validation (kind={kind}, size={len(content)})")
 
         dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / (_strip_image_extension(base_name) + extension)
+        raw_stem = _strip_image_extension(base_name).replace("\\", "/").split("/")[-1]
+        safe_stem = _sanitize_name_part(raw_stem) or "card"
+        dest = dest_dir / (safe_stem + extension)
         # Atomic write: never leave a half-written card behind.
         tmp = dest.with_name(dest.name + ".part")
         try:
             tmp.write_bytes(content)
             os.replace(tmp, dest)
         except OSError:
-            tmp.unlink(missing_ok=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
             raise
         # Keep one file per QSO when the server changes the real extension.
-        archive_other_variants(dest_dir, base_name, dest, log=log)
+        archive_other_variants(dest_dir, safe_stem, dest, log=log)
         return True, "ok"
 
     return False, f"Failed after {attempts} attempt(s)"
@@ -1015,6 +1160,7 @@ def _download_one(
     base_name: str,
     log: Optional[LogFn],
     max_attempts: int,
+    should_cancel: Optional[ShouldCancelFn] = None,
 ) -> tuple[bool, str]:
     """Call ``download_card`` and turn expected failures into a message."""
     try:
@@ -1027,9 +1173,13 @@ def _download_one(
             base_name,
             log=log,
             max_attempts=max_attempts,
+            should_cancel=should_cancel,
         )
-    except (requests.RequestException, OSError, EQSLError) as exc:
-        return False, sanitize_error(str(exc))
+    except (requests.RequestException, OSError, EQSLError, ValueError) as exc:
+        message = sanitize_error(str(exc))
+        if password:
+            message = message.replace(password, "***")
+        return False, message
 
 
 def _download_cards(
@@ -1071,6 +1221,7 @@ def _download_cards(
             name,
             log,
             options.retries,
+            should_cancel,
         )
         if ok:
             downloaded += 1

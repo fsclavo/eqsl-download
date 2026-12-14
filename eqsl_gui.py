@@ -12,6 +12,7 @@ import json
 import multiprocessing
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -66,15 +67,8 @@ def _resource_path(relative: str) -> Path:
 
 
 def _default_dest() -> Path:
-    """A writable default folder in the user's home directory."""
-    home = Path.home()
-    for candidate in (home / "eQSL-Card-Downloader", home):
-        try:
-            candidate.mkdir(parents=True, exist_ok=True)
-            return candidate
-        except OSError:
-            continue
-    return home
+    """Default destination path; created lazily when a download starts."""
+    return Path.home() / "eQSL-Card-Downloader"
 
 
 def _config_path() -> Path:
@@ -123,8 +117,13 @@ def format_summary(summary: dict) -> str:
             f"Folder:\n{dest}"
         )
     if summary.get("kind") == "normalize":
+        title = (
+            "Extension normalization cancelled."
+            if summary.get("cancelled")
+            else "Extension normalization finished."
+        )
         return (
-            "Extension normalization finished.\n\n"
+            f"{title}\n\n"
             f"Checked: {summary.get('checked', 0)}\n"
             f"Renamed: {summary.get('renamed', 0)}\n"
             f"Would rename: {summary.get('would_rename', 0)}\n"
@@ -175,17 +174,25 @@ def _configure_dialog_font(root: tk.Tk) -> None:
     root.option_add("*Dialog.msg.font", "TkDefaultFont")
 
 
-def open_path(path: Path) -> None:
-    """Open a folder in the platform file manager (best effort)."""
+def open_path(path: Path) -> bool:
+    """Open a folder in the platform file manager; return False on failure."""
     try:
         if os.name == "nt":
             os.startfile(str(path))  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(path)])
+            subprocess.Popen(["open", "--", str(path)])
         else:
-            subprocess.Popen(["xdg-open", str(path)])
+            subprocess.Popen(["xdg-open", "--", str(path)])
     except OSError:
-        pass
+        return False
+    return True
+
+
+def _sanitize_for_display(message: str, password: str = "") -> str:
+    cleaned = sanitize_error(str(message))
+    if password:
+        cleaned = cleaned.replace(password, "***")
+    return cleaned
 
 
 class EQSLCardGUI:
@@ -196,6 +203,7 @@ class EQSLCardGUI:
         self.worker: Optional[threading.Thread] = None
         self.cancel_event = threading.Event()
         self.busy = False
+        self._close_requested = False
         self.prefs = load_prefs()
 
         self._build_ui()
@@ -238,7 +246,8 @@ class EQSLCardGUI:
 
         ttk.Label(cred, text="Callsign:").grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.callsign_var = tk.StringVar()
-        ttk.Entry(cred, textvariable=self.callsign_var).grid(row=0, column=1, sticky="ew")
+        self.callsign_entry = ttk.Entry(cred, textvariable=self.callsign_var)
+        self.callsign_entry.grid(row=0, column=1, sticky="ew")
 
         ttk.Label(cred, text="Password:").grid(
             row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 0)
@@ -261,7 +270,8 @@ class EQSLCardGUI:
             row=2, column=0, sticky="w", padx=(0, 8), pady=(6, 0)
         )
         self.qth_var = tk.StringVar()
-        ttk.Entry(cred, textvariable=self.qth_var).grid(row=2, column=1, sticky="ew", pady=(6, 0))
+        self.qth_entry = ttk.Entry(cred, textvariable=self.qth_var)
+        self.qth_entry.grid(row=2, column=1, sticky="ew", pady=(6, 0))
 
         # ---- Date range ----
         rng = ttk.LabelFrame(outer, text="QSO date range", padding=10)
@@ -269,24 +279,26 @@ class EQSLCardGUI:
         rng.columnconfigure(3, weight=1)
 
         self.date_mode_var = tk.StringVar(value="year")
-        ttk.Radiobutton(
+        self.year_radio = ttk.Radiobutton(
             rng,
             text="Full year",
             value="year",
             variable=self.date_mode_var,
             command=self._update_date_mode,
-        ).grid(row=0, column=0, sticky="w")
+        )
+        self.year_radio.grid(row=0, column=0, sticky="w")
         self.year_var = tk.StringVar(value=str(date.today().year))
         self.year_entry = ttk.Entry(rng, textvariable=self.year_var, width=8)
         self.year_entry.grid(row=0, column=1, sticky="w", padx=(6, 20))
 
-        ttk.Radiobutton(
+        self.range_radio = ttk.Radiobutton(
             rng,
             text="From:",
             value="range",
             variable=self.date_mode_var,
             command=self._update_date_mode,
-        ).grid(row=0, column=2, sticky="w")
+        )
+        self.range_radio.grid(row=0, column=2, sticky="w")
         self.from_var = tk.StringVar(value=f"{date.today().year}-01-01")
         self.from_entry = ttk.Entry(rng, textvariable=self.from_var, width=12)
         self.from_entry.grid(row=0, column=3, sticky="w", padx=(6, 10))
@@ -305,11 +317,12 @@ class EQSLCardGUI:
         dest.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         dest.columnconfigure(0, weight=1)
         self.dest_var = tk.StringVar(value=str(_default_dest()))
-        ttk.Entry(dest, textvariable=self.dest_var).grid(row=0, column=0, sticky="ew")
-        ttk.Button(dest, text="Choose…", command=self._choose_dest).grid(
-            row=0, column=1, padx=(8, 0)
-        )
-        ttk.Button(dest, text="Open", command=self._open_dest).grid(row=0, column=2, padx=(8, 0))
+        self.dest_entry = ttk.Entry(dest, textvariable=self.dest_var)
+        self.dest_entry.grid(row=0, column=0, sticky="ew")
+        self.choose_btn = ttk.Button(dest, text="Choose…", command=self._choose_dest)
+        self.choose_btn.grid(row=0, column=1, padx=(8, 0))
+        self.open_btn = ttk.Button(dest, text="Open", command=self._open_dest)
+        self.open_btn.grid(row=0, column=2, padx=(8, 0))
 
         # ---- Download options ----
         options = ttk.LabelFrame(outer, text="Download options", padding=10)
@@ -401,11 +414,11 @@ class EQSLCardGUI:
         if p.get("to"):
             self.to_var.set(str(p["to"]))
         geometry = p.get("geometry")
-        if isinstance(geometry, str):
+        if isinstance(geometry, str) and re.fullmatch(r"\d+x\d+(?:[+-]-?\d+){0,2}", geometry):
             try:
                 self.root.geometry(geometry)
             except tk.TclError:
-                pass
+                self.root.geometry("820x720")
         else:
             self.root.geometry("820x720")
         self._update_date_mode()
@@ -442,6 +455,11 @@ class EQSLCardGUI:
         self.pass_entry.configure(show="" if self.show_pass_var.get() else "*")
 
     def _update_date_mode(self) -> None:
+        if self.busy:
+            self.year_entry.configure(state="disabled")
+            self.from_entry.configure(state="disabled")
+            self.to_entry.configure(state="disabled")
+            return
         is_year = self.date_mode_var.get() == "year"
         self.year_entry.configure(state="normal" if is_year else "disabled")
         state = "disabled" if is_year else "normal"
@@ -457,19 +475,21 @@ class EQSLCardGUI:
             self.force_var.set(False)
 
     def _choose_dest(self) -> None:
+        initial = Path(self.dest_var.get() or str(Path.home())).expanduser()
         chosen = filedialog.askdirectory(
             title="Choose destination folder",
-            initialdir=self.dest_var.get() or str(Path.home()),
+            initialdir=str(initial),
+            parent=self.root,
         )
         if chosen:
             self.dest_var.set(chosen)
 
     def _open_dest(self) -> None:
         dest = Path(self.dest_var.get().strip() or _default_dest()).expanduser()
-        if dest.is_dir():
-            open_path(dest)
-        else:
-            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}")
+        if not dest.is_dir():
+            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}", parent=self.root)
+        elif open_path(dest) is False:
+            messagebox.showerror(APP_NAME, f"Could not open the folder:\n{dest}", parent=self.root)
 
     # -------------------------------------------------------------- helpers
     def _log(self, message: str) -> None:
@@ -481,42 +501,55 @@ class EQSLCardGUI:
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         state = "disabled" if busy else "normal"
-        self.download_btn.configure(state=state)
-        self.validate_btn.configure(state=state)
-        self.normalize_btn.configure(state=state)
-        self.force_check.configure(state=state)
-        self.only_missing_check.configure(state=state)
-        self.cancel_btn.configure(state="normal" if busy else "disabled")
-        for entry in (
+        for widget in (
+            self.download_btn,
+            self.validate_btn,
+            self.normalize_btn,
+            self.force_check,
+            self.only_missing_check,
+            self.callsign_entry,
+            self.qth_entry,
             self.pass_entry,
-            self.year_entry,
-            self.from_entry,
-            self.to_entry,
+            self.dest_entry,
+            self.choose_btn,
+            self.open_btn,
+            self.year_radio,
+            self.range_radio,
         ):
-            if entry is not None:
-                entry.configure(state="disabled" if busy else "normal")
-        if not busy:
-            self._update_date_mode()
+            widget.configure(state=state)
+        self.cancel_btn.configure(state="normal" if busy else "disabled")
+        for entry in (self.year_entry, self.from_entry, self.to_entry):
+            entry.configure(state="disabled" if busy else "normal")
+        self._update_date_mode()
 
     def _resolve_dates(self) -> Optional[tuple[date, date]]:
         if self.date_mode_var.get() == "year":
             raw = self.year_var.get().strip()
-            if not raw.isdigit() or len(raw) != 4:
-                messagebox.showerror(APP_NAME, "Enter a valid 4-digit year.")
+            if not re.fullmatch(r"[0-9]{4}", raw):
+                messagebox.showerror(APP_NAME, "Enter a valid 4-digit year.", parent=self.root)
                 return None
             year = int(raw)
             if not 1900 <= year <= 2100:
-                messagebox.showerror(APP_NAME, "Enter a year between 1900 and 2100.")
+                messagebox.showerror(
+                    APP_NAME, "Enter a year between 1900 and 2100.", parent=self.root
+                )
                 return None
             return date(year, 1, 1), date(year, 12, 31)
         try:
             d_from = datetime.strptime(self.from_var.get().strip(), "%Y-%m-%d").date()
             d_to = datetime.strptime(self.to_var.get().strip(), "%Y-%m-%d").date()
         except ValueError:
-            messagebox.showerror(APP_NAME, "Invalid dates. Use the YYYY-MM-DD format.")
+            messagebox.showerror(
+                APP_NAME,
+                "Invalid dates. Use the YYYY-MM-DD format.",
+                parent=self.root,
+            )
+            return None
+        if not (1900 <= d_from.year <= 2100 and 1900 <= d_to.year <= 2100):
+            messagebox.showerror(APP_NAME, "Enter dates between 1900 and 2100.", parent=self.root)
             return None
         if d_to < d_from:
-            messagebox.showerror(APP_NAME, "'To' must be on or after 'From'.")
+            messagebox.showerror(APP_NAME, "'To' must be on or after 'From'.", parent=self.root)
             return None
         return d_from, d_to
 
@@ -528,10 +561,10 @@ class EQSLCardGUI:
         password = self.password_var.get()
         qth = self.qth_var.get().strip()
         if not callsign:
-            messagebox.showerror(APP_NAME, "Enter your callsign.")
+            messagebox.showerror(APP_NAME, "Enter your callsign.", parent=self.root)
             return
         if not password:
-            messagebox.showerror(APP_NAME, "Enter your password.")
+            messagebox.showerror(APP_NAME, "Enter your password.", parent=self.root)
             return
         dates = self._resolve_dates()
         if dates is None:
@@ -540,7 +573,7 @@ class EQSLCardGUI:
         try:
             dest.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            messagebox.showerror(APP_NAME, f"Could not create the folder:\n{exc}")
+            messagebox.showerror(APP_NAME, f"Could not create the folder:\n{exc}", parent=self.root)
             return
 
         force = bool(self.force_var.get())
@@ -563,7 +596,7 @@ class EQSLCardGUI:
             return
         dest = Path(self.dest_var.get().strip() or _default_dest()).expanduser()
         if not dest.is_dir():
-            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}")
+            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}", parent=self.root)
             return
         dates = self._resolve_dates()
         if dates is None:
@@ -577,11 +610,12 @@ class EQSLCardGUI:
             return
         dest = Path(self.dest_var.get().strip() or _default_dest()).expanduser()
         if not dest.is_dir():
-            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}")
+            messagebox.showerror(APP_NAME, f"The folder does not exist:\n{dest}", parent=self.root)
             return
         if not messagebox.askyesno(
             APP_NAME,
             f"Rename card files whose extension does not match their content?\n\nFolder:\n{dest}",
+            parent=self.root,
         ):
             return
         self._log("")
@@ -596,9 +630,18 @@ class EQSLCardGUI:
 
     def _start_worker(self, target, *args) -> None:
         self.cancel_event.clear()
+        self._close_requested = False
         self._set_busy(True)
         self.progress.configure(value=0)
-        self.worker = threading.Thread(target=target, args=args, daemon=True)
+
+        def run_guarded() -> None:
+            try:
+                target(*args)
+            except Exception as exc:  # noqa: BLE001 - guarantee a terminal message
+                message = f"Unexpected error: {sanitize_error(str(exc))}"
+                self._emit("error", message)
+
+        self.worker = threading.Thread(target=run_guarded, daemon=True)
         self.worker.start()
 
     # -------------------------------------------------------------- workers
@@ -665,13 +708,27 @@ class EQSLCardGUI:
                 },
             )
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
-            self._emit("error", f"Validation error: {exc}")
+            self._emit("error", f"Validation error: {sanitize_error(str(exc))}")
 
     def _normalize_worker(self, dest: Path) -> None:
         try:
             self._emit("status", "Normalizing image extensions…")
-            stats = normalize_extensions(dest, log=lambda message: self._emit("log", message))
+            stats = normalize_extensions(
+                dest,
+                log=lambda message: self._emit("log", message),
+                should_cancel=self.cancel_event.is_set,
+            )
+            cancelled = self.cancel_event.is_set()
             summary = {"kind": "normalize", "dest": str(dest), **stats}
+            if cancelled:
+                summary["cancelled"] = True
+                self._emit(
+                    "done",
+                    f"Normalization cancelled — checked={stats['checked']} "
+                    f"renamed={stats['renamed']}",
+                    summary,
+                )
+                return
             self._emit(
                 "done",
                 f"Normalization finished — renamed={stats['renamed']} "
@@ -692,14 +749,14 @@ class EQSLCardGUI:
         only_missing: bool = False,
     ) -> None:
         d_from, d_to = dates
-        options = DownloadOptions(
-            force=force,
-            only_missing=only_missing,
-            retries=2,
-            delay=float(GET_DELAY_SEC),
-            workers=min(DEFAULT_SCAN_WORKERS, os.cpu_count() or 4),
-        )
         try:
+            options = DownloadOptions(
+                force=force,
+                only_missing=only_missing,
+                retries=2,
+                delay=float(GET_DELAY_SEC),
+                workers=min(DEFAULT_SCAN_WORKERS, os.cpu_count() or 4),
+            )
             session = make_session()
             result = run_download(
                 session,
@@ -752,9 +809,9 @@ class EQSLCardGUI:
                 {"kind": "no_qso", "dest": str(dest)},
             )
         except (requests.RequestException, EQSLError, OSError) as exc:
-            self._emit("error", sanitize_error(str(exc)))
+            self._emit("error", _sanitize_for_display(str(exc), password))
         except Exception as exc:  # noqa: BLE001 - surface any error to the user
-            self._emit("error", f"Unexpected error: {sanitize_error(str(exc))}")
+            self._emit("error", f"Unexpected error: {_sanitize_for_display(str(exc), password)}")
 
     # ------------------------------------------------------------ queue pump
     def _drain_queue(self) -> None:
@@ -780,31 +837,40 @@ class EQSLCardGUI:
                         # A cancelled run must not look like a completed one.
                         self.progress.configure(mode="determinate", value=self.progress["maximum"])
                     self._set_busy(False)
-                    if summary is not None:
-                        messagebox.showinfo(APP_NAME, format_summary(summary))
+                    if summary is not None and not self._close_requested:
+                        messagebox.showinfo(APP_NAME, format_summary(summary), parent=self.root)
                 elif kind == "error":
                     self._log("ERROR: " + msg[1])
                     self.status_var.set("Error.")
                     self._set_busy(False)
-                    messagebox.showerror(APP_NAME, msg[1])
+                    if not self._close_requested:
+                        messagebox.showerror(APP_NAME, msg[1], parent=self.root)
         except queue.Empty:
             pass
+        if self._close_requested and not self.busy:
+            self._finish_close()
+            return
         self.root.after(100, self._drain_queue)
+
+    def _finish_close(self) -> None:
+        if not save_prefs(self._current_prefs()):
+            self._log("Warning: could not save preferences.")
+        self.root.destroy()
 
     def _on_close(self) -> None:
         if self.busy:
             if not messagebox.askyesno(
                 APP_NAME,
                 "A task is running. Cancel and quit?",
+                parent=self.root,
             ):
                 return
+            self._close_requested = True
             self.cancel_event.set()
-            if self.worker is not None and self.worker.is_alive():
-                # Give the worker a moment to finish cleanly; network timeouts
-                # can still outlive the window, so never block the UI forever.
-                self.worker.join(timeout=1.0)
-        save_prefs(self._current_prefs())
-        self.root.destroy()
+            self.status_var.set("Cancelling — waiting for the current step to finish…")
+            self._log("Cancellation requested (stops after the current step).")
+            return
+        self._finish_close()
 
 
 def main() -> int:
@@ -816,9 +882,11 @@ def main() -> int:
             # silently run the CLI; explain that this build is GUI-only.
             root = tk.Tk()
             root.withdraw()
+            _configure_dialog_font(root)
             messagebox.showinfo(
                 APP_NAME,
                 "This build is GUI-only. Run the application without arguments.",
+                parent=root,
             )
             root.destroy()
             return 2

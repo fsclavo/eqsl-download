@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v7
         with:
@@ -32,9 +34,12 @@ jobs:
         if: always()
         run: |
           mkdir -p mutation-artifacts
-          mutmut results > mutation-artifacts/results.txt || true
-          mutmut export-cicd-stats || true
-          cp mutants/mutmut-cicd-stats.json mutation-artifacts/ 2>/dev/null || true
+          mutmut results | tee mutation-artifacts/results.txt
+          mutmut export-cicd-stats
+          cp mutants/mutmut-cicd-stats.json mutation-artifacts/
+          test -s mutation-artifacts/results.txt
+          test -s mutation-artifacts/mutmut-cicd-stats.json
+          cat mutation-artifacts/mutmut-cicd-stats.json
 
       - name: Upload mutation results
         if: always()
@@ -42,4 +47,4 @@ jobs:
         with:
           name: mutation-results
           path: mutation-artifacts/
-          if-no-files-found: ignore
+          if-no-files-found: error

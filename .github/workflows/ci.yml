@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -14,8 +18,11 @@ jobs:
   lint:
     name: Lint (ruff)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
@@ -27,80 +34,135 @@ jobs:
         run: ruff format --check .
 
   test:
-    name: Tests (py${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Run tests
+        shell: bash
         run: >
           python -m pytest -m "not gui"
           --cov=eqsl_core --cov=eqsl_download --cov-report=term-missing
       - name: Enforce coverage thresholds
+        shell: bash
         run: |
-          python -m coverage report --include="eqsl_core.py" --fail-under=90
-          python -m coverage report --include="eqsl_download.py" --fail-under=80
+          python -m coverage report --include="eqsl_core.py" --fail-under=93
+          python -m coverage report --include="eqsl_download.py" --fail-under=93
 
   gui:
-    name: GUI smoke test
-    runs-on: ubuntu-latest
+    name: GUI tests (${{ matrix.os }}, py3.13)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
-      - name: Install tkinter and xvfb
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install Linux GUI system dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-tk xvfb
-      - name: Create venv exposing system tkinter
-        run: python3 -m venv --system-site-packages .venv-gui
-      - name: Install dependencies
-        run: .venv-gui/bin/pip install -r requirements-dev.txt
-      - name: Run GUI smoke tests
-        run: xvfb-run -a .venv-gui/bin/python -m pytest tests/test_gui_smoke.py -m gui
+      - name: Create Linux GUI venv exposing Tk
+        if: runner.os == 'Linux'
+        run: |
+          /usr/bin/python3 -m venv --system-site-packages .venv-gui
+          .venv-gui/bin/python -m pip install -r requirements-dev.txt
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        run: python -m pip install -r requirements-dev.txt
+      - name: Verify Tk/display on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a .venv-gui/bin/python -c "import tkinter; r=tkinter.Tk(); r.destroy()"
+      - name: Verify Tk/display on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python -c "import tkinter; r=tkinter.Tk(); r.destroy()"
+      - name: Run GUI tests on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: >
+          xvfb-run -a .venv-gui/bin/python -m pytest tests/test_gui_smoke.py -m gui
+          --cov=eqsl_gui --cov-report=term-missing
+      - name: Run GUI tests on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: >
+          python -m pytest tests/test_gui_smoke.py -m gui
+          --cov=eqsl_gui --cov-report=term-missing
+      - name: Enforce GUI coverage threshold
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            PY=.venv-gui/bin/python
+          else
+            PY=python
+          fi
+          "$PY" -m coverage report --include="eqsl_gui.py" --fail-under=80
 
   package:
-    name: Build AppImage
+    name: Build Linux packages
     runs-on: ubuntu-22.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y desktop-file-utils file python3-tk
+          sudo apt-get install -y desktop-file-utils file python3-tk xvfb
       - name: Build AppImage
         run: bash packaging/linux/build_appimage.sh
-      - name: Smoke-test frozen binary
-        id: smoke
+      - name: Smoke-test AppImage
+        shell: bash
         run: |
-          set +e
-          dist/eqsl-card-downloader/eqsl-card-downloader --version > smoke.log 2>&1
-          rc=$?
-          if [ "$rc" -eq 0 ]; then
-            test -s Releases/*.AppImage || rc=1
-            test -x Releases/*.AppImage || rc=1
-            ls -l Releases/*.AppImage >> smoke.log 2>&1
-          fi
-          cat smoke.log
-          if [ "$rc" -ne 0 ]; then
-            tag=$(tr -c 'A-Za-z0-9._-' '_' < smoke.log | tr -d '\n' | cut -c1-80)
-            echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          fi
-          exit $rc
+          set -euo pipefail
+          expected="$(tr -d '[:space:]' < VERSION)"
+          APPIMAGE_EXTRACT_AND_RUN=1 ./Releases/*.AppImage --version | tee smoke.log
+          grep -F "$expected" smoke.log
+          test -s Releases/*.AppImage
+          test -x Releases/*.AppImage
+          ls -l Releases/*.AppImage >> smoke.log
+          xvfb-run -a bash -c '
+            APPIMAGE_EXTRACT_AND_RUN=1 ./Releases/*.AppImage &
+            pid=$!
+            sleep 6
+            if ! kill -0 "$pid" 2>/dev/null; then
+              wait "$pid" || true
+              echo "AppImage GUI exited during startup" >&2
+              exit 1
+            fi
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          '
       - name: Upload smoke diagnostics
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: smoke-${{ steps.smoke.outputs.tag || 'ok' }}
+          name: smoke-linux
           path: smoke.log
           if-no-files-found: ignore
       - name: Upload AppImage
@@ -111,21 +173,85 @@ jobs:
           if-no-files-found: error
       - name: Build .deb
         run: bash packaging/linux/build_deb.sh --reuse-bundle
-      - name: Inspect .deb
+      - name: Inspect and validate .deb metadata
         run: |
           dpkg-deb --info Releases/*.deb
           dpkg-deb --contents Releases/*.deb > /dev/null
-      - name: Smoke-test .deb payload
-        run: |
           tmpdir=$(mktemp -d)
           trap 'rm -rf "$tmpdir"' EXIT
           dpkg-deb -x Releases/*.deb "$tmpdir"
-          "$tmpdir/usr/lib/eqsl-card-downloader/eqsl-card-downloader" --version
+          desktop-file-validate \
+            "$tmpdir/usr/share/applications/io.github.fsclavo.EQSL-Card-Downloader.desktop"
           test -x "$tmpdir/usr/bin/eqsl-card-downloader"
-          test -f "$tmpdir/usr/share/applications/io.github.fsclavo.EQSL-Card-Downloader.desktop"
+      - name: Smoke-test clean .deb install and GUI
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(tr -d '[:space:]' < VERSION)"
+          sudo apt-get install -y --no-install-recommends ./Releases/*.deb
+          /usr/bin/eqsl-card-downloader --version | tee deb-version.log
+          grep -F "$expected" deb-version.log
+          xvfb-run -a bash -c '
+            /usr/bin/eqsl-card-downloader &
+            pid=$!
+            sleep 6
+            if ! kill -0 "$pid" 2>/dev/null; then
+              wait "$pid" || true
+              echo ".deb GUI exited during startup" >&2
+              exit 1
+            fi
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          '
       - name: Upload .deb
         uses: actions/upload-artifact@v7
         with:
           name: deb-ci
           path: Releases/*.deb
+          if-no-files-found: error
+
+  package-windows:
+    name: Build Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+      - name: Generate icons
+        run: python packaging\make_icons.py
+      - name: Build with PyInstaller
+        run: pyinstaller packaging\windows\eqsl_win.spec --noconfirm --clean
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content VERSION -Raw).Trim()
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging\windows\installer.iss
+      - name: Smoke-test installed GUI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content VERSION -Raw).Trim()
+          $installer = Get-ChildItem -Path Releases -Filter "*_Setup_*.exe" |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $installer) { throw "No installer found in Releases/" }
+          & "$env:GITHUB_WORKSPACE\packaging\windows\smoke_install.ps1" `
+            -Installer $installer.FullName `
+            -ExpectedVersion $version
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer-ci
+          path: Releases/*.exe
           if-no-files-found: error

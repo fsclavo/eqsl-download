@@ -43,14 +43,24 @@ if [ -z "$VERSION" ]; then
 fi
 
 case "$ARCH" in
-  x86_64|amd64) DEB_ARCH=amd64 ;;
-  aarch64|arm64) DEB_ARCH=arm64 ;;
-  i386|i686) DEB_ARCH=i386 ;;
+  x86_64|amd64) DEB_ARCH=amd64; CANON_ARCH=x86_64 ;;
+  aarch64|arm64) DEB_ARCH=arm64; CANON_ARCH=aarch64 ;;
+  i386|i686) DEB_ARCH=i386; CANON_ARCH=i386 ;;
   *)
     echo "ERROR: unsupported ARCH '$ARCH'." >&2
     exit 1
     ;;
 esac
+
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+  amd64) HOST_ARCH=x86_64 ;;
+  arm64) HOST_ARCH=aarch64 ;;
+esac
+if [ "$CANON_ARCH" != "$HOST_ARCH" ]; then
+  echo "ERROR: ARCH=$ARCH does not match build host ($HOST_ARCH); PyInstaller cannot cross-compile." >&2
+  exit 1
+fi
 
 if [ "$REUSE_BUNDLE" -eq 0 ]; then
   echo ">> Building PyInstaller bundle"
@@ -60,6 +70,23 @@ fi
 if [ ! -x "$DIST/$APP" ]; then
   echo "ERROR: missing bundle at $DIST/$APP." >&2
   echo "       Run packaging/linux/build_bundle.sh first, or omit --reuse-bundle." >&2
+  exit 1
+fi
+
+BUNDLE_VERSION_FILE=""
+for candidate in "$DIST/_internal/VERSION" "$DIST/VERSION"; do
+  if [ -f "$candidate" ]; then
+    BUNDLE_VERSION_FILE="$candidate"
+    break
+  fi
+done
+if [ -z "$BUNDLE_VERSION_FILE" ]; then
+  echo "ERROR: bundle does not contain a VERSION file." >&2
+  exit 1
+fi
+BUNDLE_VERSION="$(tr -d '[:space:]' < "$BUNDLE_VERSION_FILE")"
+if [ "$BUNDLE_VERSION" != "$VERSION" ]; then
+  echo "ERROR: bundle version '$BUNDLE_VERSION' does not match VERSION '$VERSION' (stale --reuse-bundle?)." >&2
   exit 1
 fi
 
@@ -125,8 +152,7 @@ Version: $VERSION
 Architecture: $DEB_ARCH
 Maintainer: Fernando Sclavo (LU2EFI) <fernando.sclavo@ingenia.la>
 Installed-Size: $INSTALLED_SIZE
-Depends: libc6 (>= $GLIBC_MIN), libxcb1, fontconfig-config
-Recommends: xdg-utils
+Depends: libc6 (>= $GLIBC_MIN), libxcb1, fontconfig-config, xdg-utils
 Section: hamradio
 Priority: optional
 Homepage: https://github.com/fsclavo/eqsl-download

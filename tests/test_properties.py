@@ -61,8 +61,9 @@ def test_parse_adif_round_trips_complete_records(call, qso_date, time_on, band, 
 def test_sanitize_call_removes_path_separators(call):
     sanitized = sanitize_call(call)
     assert sanitized == sanitized.upper()
-    assert "/" not in sanitized
-    assert "\\" not in sanitized
+    assert sanitized == sanitize_call(sanitized)
+    assert not any(ch in sanitized for ch in '/\\<>:"|?*')
+    assert not any(ord(ch) < 32 or ord(ch) == 127 for ch in sanitized)
 
 
 @settings(max_examples=100, deadline=None)
@@ -79,8 +80,9 @@ def test_qso_filenames_are_path_safe_and_deterministic(call, mycall, band, mode)
     filename = qso.filename(mycall)
 
     assert name == qso.base_name(mycall)
-    assert "/" not in name and "\\" not in name
-    assert "/" not in filename and "\\" not in filename
+    assert not any(ch in name for ch in '/\\<>:"|?*')
+    assert not any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
+    assert not any(ch in filename for ch in '/\\<>:"|?*')
     assert filename == name + ".jpg"
 
 
@@ -94,8 +96,12 @@ def test_time_hhmm_always_has_four_characters(time_on):
 @settings(max_examples=100, deadline=None)
 @given(data=st.binary(max_size=2000))
 def test_image_detection_and_validation_never_raise(data):
-    assert detect_image_kind(data) in IMAGE_KINDS
-    assert isinstance(_is_valid_image_bytes(data), bool)
+    kind = detect_image_kind(data)
+    valid = _is_valid_image_bytes(data)
+    assert kind in IMAGE_KINDS
+    assert isinstance(valid, bool)
+    if valid:
+        assert kind in {"jpeg", "png"}
     assert isinstance(_is_valid_jpeg_bytes(data), bool)
     assert isinstance(_is_valid_png_bytes(data), bool)
 

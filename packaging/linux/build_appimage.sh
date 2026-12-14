@@ -22,7 +22,11 @@ cd "$ROOT"
 APP="eqsl-card-downloader"
 DESKTOP_ID="io.github.fsclavo.EQSL-Card-Downloader"
 ARCH="${ARCH:-x86_64}"
-VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || echo 0.0.0)"
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || true)"
+if [ -z "$VERSION" ]; then
+  echo "ERROR: VERSION is empty or missing." >&2
+  exit 1
+fi
 APPIMAGETOOL_VERSION="${APPIMAGETOOL_VERSION:-1.9.1}"
 
 case "$ARCH" in

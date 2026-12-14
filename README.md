@@ -23,8 +23,10 @@ It ships in several shapes, all backed by the same core:
 ## Requirements
 
 - Python 3.12+
-- One third-party runtime package: [`requests`](https://pypi.org/project/requests/)
-  (`requirements.txt`). Everything else is the standard library.
+- Two third-party runtime packages: [`requests`](https://pypi.org/project/requests/)
+  and [`Pillow`](https://pypi.org/project/pillow/) (`requirements.txt`). Everything
+  else is the standard library. Pillow is used to fully decode downloaded images
+  in addition to the structural JPEG/PNG checks.
 - Tkinter for the GUI (usually packaged with Python; on Debian/Ubuntu:
   `sudo apt install python3-tk`).
 
@@ -62,6 +64,9 @@ eqsl-card-downloader --validate-only --dest ~/tarjetas
 
 The Windows installer is GUI-only: the executable is built without a console,
 so it cannot behave as a terminal CLI.
+
+Supported desktop platforms are **Linux** (AppImage and `.deb`) and **Windows**
+(installer). macOS is not officially supported or packaged.
 
 On Debian/Ubuntu the release `.deb` can be installed with:
 
@@ -167,11 +172,13 @@ old file.
   `BAND`, `MODE` (+ optional `SUBMODE`); JT65/JT9 submodes normalize to the
   major mode.
 - **Local classification:** `ok` (valid → skip), `corrupt` (re-download),
-  `missing` (download). Validation is content-based: **JPEG** (SOI → SOS →
-  EOI, trailing padding allowed) and **PNG** (signature, per-chunk **CRC**
-  checks, IHDR first, `IDAT` + `IEND`). `.jpg`, `.jpeg` and `.png` are
-  recognised; `--validate-only` also warns when the extension does not match
-  the real content (fix with `--normalize-extensions`).
+  `missing` (download). Validation is content-based: structural **JPEG**
+  (SOI → SOS → EOI, trailing padding allowed) and **PNG** (signature,
+  per-chunk **CRC** checks, IHDR first, `IDAT` + `IEND`), followed by a full
+  Pillow decode with a pixel-count limit to reject truncated or malformed
+  images that only look structurally valid. `.jpg`, `.jpeg` and `.png` are
+  recognised (case-insensitively); `--validate-only` also warns when the
+  extension does not match the real content (fix with `--normalize-extensions`).
 - **Card download:** `GET GeteQSL.cfm`, scrape the ColdFusion image servlet URL,
   save it. Delay **11 s** between calls (~5.4/min); on *"Throttling invoked"*
   wait **20 s** and retry, using the image URL if the throttle page still
@@ -222,11 +229,14 @@ context (required for frozen builds and safe when the GUI forks from a thread).
 
 ## Testing
 
-QA runs on every push/PR via `.github/workflows/ci.yml` (lint + tests on Python
-3.12–3.14 + a GUI smoke test under `xvfb` + AppImage/.deb build checks). The
-published Windows installer can be checked with the manual
-`.github/workflows/windows-smoke.yml` workflow, which installs it silently and
-launches the GUI. Locally:
+QA runs on every push/PR via `.github/workflows/ci.yml` with the same jobs on
+Linux and Windows: lint/format, tests on Python 3.12–3.14 with coverage
+thresholds, GUI tests with `eqsl_gui` coverage, and platform packaging smoke
+tests (AppImage + `.deb` clean install on Linux, silent installer + GUI launch
+on Windows). The release workflow reuses the CI workflow as a mandatory gate,
+validates that a `vX.Y.Z` tag matches `VERSION`, and can also be tested after
+publication with the manual `.github/workflows/windows-smoke.yml` workflow.
+Locally:
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
@@ -249,16 +259,17 @@ golden HTML fixtures for the scraper, the CLI (`--validate-only`, `--dry-run`,
 and saved preferences. Property-based tests with Hypothesis cover arbitrary ADIF text,
 length-prefixed records, path-safe filenames and image-validator invariants.
 Fault-injection tests cover network exceptions, HTTP status failures, disk
-write/destination errors and corrupt payloads. CI enforces **≥90% on
-`eqsl_core`** and **≥80% on `eqsl_download`**.
+write/destination errors and corrupt payloads. CI enforces **≥93% on
+`eqsl_core`**, **≥93% on `eqsl_download`** and **≥80% on `eqsl_gui`**.
 
 ## Mutation testing
 
 Mutation testing is not a PR gate. `.github/workflows/mutation.yml` runs
-weekly and on manual dispatch against `eqsl_core.py`, using the fast core test
-selection configured in `pyproject.toml`; results are uploaded as the
-`mutation-results` artifact. Use surviving mutants to add assertions, not as a
-hard score target.
+weekly and on manual dispatch against `eqsl_core.py`, using the core test
+selection configured in `pyproject.toml` (including runner, helper, fault
+injection and hardening tests); the workflow fails if the results artifact is
+missing and uploads the JSON stats as `mutation-results`. Use surviving mutants
+to add assertions, not as a hard score target.
 
 Locally:
 
@@ -292,8 +303,11 @@ The local build needs Python 3.12+,
 a throwaway build environment). The `.deb` is built on Ubuntu 22.04 and requires
 `libc6 >= 2.35` (Ubuntu 22.04+/Debian 12+); use the AppImage on older systems.
 
-The release test gate runs lint, formatting, non-GUI tests and the GUI smoke
-test under `xvfb` before publishing.
+The release gate calls the full CI workflow (Linux + Windows tests, coverage,
+GUI and packaging smokes) before building/publishing. A preflight job rejects
+tags that are not `vX.Y.Z` or do not match `VERSION`. Linux packages are smoke
+tested by running the AppImage and by installing the `.deb` in a clean runner
+with `--no-install-recommends` and launching its GUI under `xvfb`.
 
 To publish a release, bump `VERSION`, tag and push:
 

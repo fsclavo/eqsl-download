@@ -18,15 +18,20 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
 
       - name: Download installer and checksums
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
           $ErrorActionPreference = "Stop"
-          gh release download "${{ inputs.tag }}" `
-            -R fsclavo/eqsl-download `
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Invalid tag: $env:TAG" }
+          gh release download $env:TAG `
+            -R $env:GITHUB_REPOSITORY `
             --pattern "*.exe" `
             --pattern "SHA256SUMS" `
             --clobber
@@ -35,9 +40,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $line = Get-Content SHA256SUMS | Where-Object { $_ -match '\.exe$' }
-          if (-not $line) { throw "No .exe entry in SHA256SUMS" }
-          $parts = $line -split '\s+', 2
+          $lines = Get-Content SHA256SUMS | Where-Object { $_ -match '\.exe$' }
+          if ($lines.Count -ne 1) { throw "Expected exactly one .exe entry in SHA256SUMS" }
+          $parts = ($lines[0] -split '\s+', 2)
           $expected = $parts[0].ToLowerInvariant()
           $installer = $parts[1]
           $actual = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
@@ -46,9 +51,11 @@ jobs:
 
       - name: Install and launch GUI
         shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           $ErrorActionPreference = "Stop"
-          $expected = "${{ inputs.tag }}".TrimStart("v")
+          $expected = $env:TAG.TrimStart("v")
           & "$env:GITHUB_WORKSPACE\packaging\windows\smoke_install.ps1" `
             -Installer $env:INSTALLER `
             -ExpectedVersion $expected

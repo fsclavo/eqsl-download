@@ -16,16 +16,39 @@ def _load(name: str) -> dict:
 def test_release_requires_tests_before_publishing():
     data = _load("release.yml")
     jobs = data["jobs"]
-    assert "test" in jobs
     needs = jobs["release"]["needs"]
-    assert "test" in needs
-    assert "linux" in needs
-    assert "windows" in needs
+    assert {"preflight", "linux", "windows"}.issubset(needs)
+    assert {"preflight", "gate"}.issubset(jobs["linux"]["needs"])
+    assert {"preflight", "gate"}.issubset(jobs["windows"]["needs"])
+    assert jobs["gate"]["uses"] == "./.github/workflows/ci.yml"
 
 
 def test_ci_has_expected_jobs():
     data = _load("ci.yml")
-    assert {"lint", "test", "gui", "package"}.issubset(set(data["jobs"]))
+    assert {"lint", "test", "gui", "package", "package-windows"}.issubset(set(data["jobs"]))
+
+
+def test_ci_is_homogeneous_across_supported_platforms():
+    data = _load("ci.yml")
+    platforms = {"ubuntu-latest", "windows-latest"}
+    assert set(data["jobs"]["test"]["strategy"]["matrix"]["os"]) == platforms
+    assert set(data["jobs"]["gui"]["strategy"]["matrix"]["os"]) == platforms
+    assert data["jobs"]["test"]["strategy"]["matrix"]["python-version"] == [
+        "3.12",
+        "3.13",
+        "3.14",
+    ]
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["gui"]["steps"])
+    assert "--cov=eqsl_gui" in runs
+    assert "--fail-under=80" in runs
+    assert "tkinter.Tk()" in runs
+    test_runs = "\n".join(step.get("run", "") for step in data["jobs"]["test"]["steps"])
+    assert "--fail-under=93" in test_runs
+
+
+def test_ci_permissions_are_read_only():
+    data = _load("ci.yml")
+    assert data["permissions"] == {"contents": "read"}
 
 
 def test_release_builds_and_publishes_deb():
@@ -41,6 +64,9 @@ def test_ci_package_builds_deb():
     runs = "\n".join(step.get("run", "") for step in data["jobs"]["package"]["steps"])
     assert "build_deb.sh" in runs
     assert "dpkg-deb --info" in runs
+    assert "desktop-file-validate" in runs
+    assert "apt-get install -y --no-install-recommends ./Releases/*.deb" in runs
+    assert "xvfb-run" in runs
 
 
 def test_deb_declares_fontconfig_for_tk():
@@ -48,18 +74,43 @@ def test_deb_declares_fontconfig_for_tk():
     text = (root / "packaging" / "linux" / "build_deb.sh").read_text(encoding="utf-8")
     depends = next(line for line in text.splitlines() if line.startswith("Depends:"))
     assert "fontconfig-config" in depends
+    assert "xdg-utils" in depends
 
 
 def test_release_gate_runs_gui_smoke_test():
-    data = _load("release.yml")
-    runs = "\n".join(step.get("run", "") for step in data["jobs"]["test"]["steps"])
+    release = _load("release.yml")
+    assert release["jobs"]["gate"]["uses"] == "./.github/workflows/ci.yml"
+    data = _load("ci.yml")
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["gui"]["steps"])
     assert "tests/test_gui_smoke.py" in runs
     assert "xvfb-run" in runs
+
+
+def test_release_validates_tag_and_version():
+    data = _load("release.yml")
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["preflight"]["steps"])
+    assert "VERSION" in runs
+    assert "GITHUB_REF_NAME" in runs
+    assert "does not match VERSION" in runs
+    assert data["jobs"]["preflight"]["outputs"]["version"]
+
+
+def test_release_permissions_are_minimal():
+    data = _load("release.yml")
+    assert data["permissions"] == {"contents": "read"}
+    assert data["jobs"]["release"]["permissions"] == {"contents": "write"}
 
 
 def test_release_smoke_tests_windows_installer():
     data = _load("release.yml")
     runs = "\n".join(step.get("run", "") for step in data["jobs"]["windows"]["steps"])
+    assert "smoke_install.ps1" in runs
+    assert "-ExpectedVersion" in runs
+
+
+def test_ci_smoke_tests_windows_installer():
+    data = _load("ci.yml")
+    runs = "\n".join(step.get("run", "") for step in data["jobs"]["package-windows"]["steps"])
     assert "smoke_install.ps1" in runs
     assert "-ExpectedVersion" in runs
 
@@ -99,6 +150,21 @@ def test_mutation_workflow_is_manual_and_scheduled():
     runs = "\n".join(step.get("run", "") for step in data["jobs"]["mutmut"]["steps"])
     assert "mutmut run" in runs
     assert "export-cicd-stats" in runs
+    assert "|| true" not in runs
+    assert "test -s mutation-artifacts/mutmut-cicd-stats.json" in runs
+
+
+def test_mutation_selection_includes_runner_tests():
+    import tomllib
+
+    root = WORKFLOWS.parents[1]
+    data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    selected = set(data["tool"]["mutmut"]["pytest_add_cli_args_test_selection"])
+    assert "tests/test_download_runner.py" in selected
+    assert "tests/test_helpers.py" in selected
+    assert "tests/test_fault_injection.py" in selected
+    assert "tests/test_hardening.py" in selected
+    assert "eqsl_gui" in data["tool"]["coverage"]["run"]["source"]
 
 
 def test_mutation_tool_is_pinned():

@@ -7,45 +7,79 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  linux:
-    name: Build AppImage (Linux)
-    runs-on: ubuntu-22.04
+  preflight:
+    name: Validate version and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Resolve version from tag
+        with:
+          persist-credentials: false
+      - name: Validate VERSION against tag
+        id: ver
         shell: bash
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            echo "${GITHUB_REF_NAME#v}" > VERSION
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: VERSION '$version' is not X.Y.Z" >&2
+            exit 1
           fi
-          echo "Build version: $(cat VERSION)"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "ERROR: tag '$tag' is not vX.Y.Z" >&2
+              exit 1
+            fi
+            if [[ "${tag#v}" != "$version" ]]; then
+              echo "ERROR: tag '$tag' does not match VERSION '$version'" >&2
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  gate:
+    name: CI gate
+    uses: ./.github/workflows/ci.yml
+
+  linux:
+    name: Build AppImage and .deb
+    needs: [preflight, gate]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y desktop-file-utils file python3-tk
-
+          sudo apt-get install -y desktop-file-utils file python3-tk xvfb
       - name: Build AppImage
         run: bash packaging/linux/build_appimage.sh
-
+      - name: Smoke-test AppImage version
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          APPIMAGE_EXTRACT_AND_RUN=1 ./Releases/*.AppImage --version | tee appimage-version.log
+          grep -F "$VERSION" appimage-version.log
+      - name: Build .deb
+        run: bash packaging/linux/build_deb.sh --reuse-bundle
       - name: Upload AppImage
         uses: actions/upload-artifact@v7
         with:
           name: linux-appimage
           path: Releases/*.AppImage
           if-no-files-found: error
-
-      - name: Build .deb
-        run: bash packaging/linux/build_deb.sh --reuse-bundle
-
       - name: Upload .deb
         uses: actions/upload-artifact@v7
         with:
@@ -54,48 +88,38 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Build installer (Windows)
+    name: Build Windows installer
+    needs: [preflight, gate]
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
-
-      - name: Resolve version from tag
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            echo "${GITHUB_REF_NAME#v}" > VERSION
-          fi
-          echo "Build version: $(cat VERSION)"
-
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-build.txt
-
       - name: Generate icons
         run: python packaging\make_icons.py
-
       - name: Build with PyInstaller
         run: pyinstaller packaging\windows\eqsl_win.spec --noconfirm --clean
-
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
-
-      - name: Read version
-        id: ver
-        shell: bash
-        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
-
       - name: Build installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=${{ steps.ver.outputs.version }} packaging\windows\installer.iss
-
+          $ErrorActionPreference = "Stop"
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:APP_VERSION" packaging\windows\installer.iss
       - name: Smoke-test installed GUI
         shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
           $installer = Get-ChildItem -Path Releases -Filter "*_Setup_*.exe" |
@@ -104,8 +128,7 @@ jobs:
           if (-not $installer) { throw "No installer found in Releases/" }
           & "$env:GITHUB_WORKSPACE\packaging\windows\smoke_install.ps1" `
             -Installer $installer.FullName `
-            -ExpectedVersion "${{ steps.ver.outputs.version }}"
-
+            -ExpectedVersion $env:APP_VERSION
       - name: Upload installer
         uses: actions/upload-artifact@v7
         with:
@@ -113,62 +136,29 @@ jobs:
           path: Releases/*.exe
           if-no-files-found: error
 
-  test:
-    name: Tests (gate)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-
-      - name: Install dependencies
-        run: python -m pip install -r requirements-dev.txt
-
-      - name: Run lint and formatting checks
-        run: |
-          python -m ruff check .
-          python -m ruff format --check .
-
-      - name: Run tests
-        run: python -m pytest -m "not gui"
-
-      - name: Install GUI system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-tk xvfb
-
-      - name: Create GUI venv
-        run: /usr/bin/python3 -m venv --system-site-packages .venv-gui
-
-      - name: Install GUI dependencies
-        run: .venv-gui/bin/pip install -r requirements-dev.txt
-
-      - name: Run GUI smoke tests
-        run: xvfb-run -a .venv-gui/bin/python -m pytest tests/test_gui_smoke.py -m gui
-
   release:
     name: Publish GitHub Release
-    needs: [linux, windows, test]
+    needs: [preflight, linux, windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     if: startsWith(github.ref, 'refs/tags/')
     steps:
       - uses: actions/checkout@v7
-
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
-
       - name: Collect artifacts and generate checksums
         run: |
+          set -euo pipefail
           mkdir -p upload
           find artifacts -type f \( -name '*.AppImage' -o -name '*.exe' -o -name '*.deb' \) -exec cp {} upload/ \;
           python3 packaging/make_checksums.py upload
-
+          (cd upload && sha256sum -c SHA256SUMS)
       - name: Show collected artifacts
         run: ls -R upload
-
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:

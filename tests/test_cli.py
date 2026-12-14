@@ -481,3 +481,76 @@ def test_normalize_invalid_file_returns_one(tmp_path):
     proc = _run_cli("--normalize-extensions", "--dest", str(tmp_path))
     assert proc.returncode == 1
     assert "invalid=1" in proc.stdout
+
+
+def test_dry_run_does_not_create_missing_destination(monkeypatch, tmp_path, sample_adif):
+    dest = tmp_path / "missing" / "cards"
+    _patch_download_run(monkeypatch, dest, sample_adif, "--dry-run")
+    assert eqsl_download.main() == 0
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_delay_must_be_finite(monkeypatch, value):
+    with pytest.raises(SystemExit):
+        _parse(monkeypatch, "--year", "2024", "--delay", value)
+
+
+def test_resolve_credentials_stdin_strips_crlf(monkeypatch):
+    import io
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("secret\r\n"))
+    args = SimpleNamespace(password_stdin=True, callsign="LU1ABC", qth="Home")
+    assert eqsl_download.resolve_credentials(args) == ("LU1ABC", "secret", "Home")
+
+
+def test_main_error_is_written_to_log_file(monkeypatch, tmp_path, sample_adif):
+    logfile = tmp_path / "run.log"
+    _patch_download_run(monkeypatch, tmp_path, sample_adif, "--log-file", str(logfile))
+
+    def boom(*args, **kwargs):
+        raise eqsl_download.EQSLError(
+            "failed https://www.eqsl.cc/x?Username=LU1ABC&Password=SUPERSECRET"
+        )
+
+    monkeypatch.setattr(eqsl_core, "fetch_inbox_adif", boom)
+    assert eqsl_download.main() == 1
+    text = logfile.read_text(encoding="utf-8")
+    assert "SUPERSECRET" not in text
+    assert "Password=***" in text
+
+
+def test_validate_only_with_date_filter(monkeypatch, tmp_path, jpeg_bytes, capsys):
+    old = tmp_path / "LU1-20230101_0000-X-20m-FT8.jpg"
+    new = tmp_path / "LU1-20240101_0000-X-20m-FT8.jpg"
+    old.write_bytes(jpeg_bytes)
+    new.write_bytes(jpeg_bytes)
+    assert (
+        _run_main(
+            monkeypatch,
+            "--validate-only",
+            "--dest",
+            str(tmp_path),
+            "--from",
+            "2024-01-01",
+            "--to",
+            "2024-12-31",
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "total=1" in out
+
+
+def test_quiet_download_prints_summary_only(monkeypatch, tmp_path, sample_adif, jpeg_bytes, capsys):
+    _patch_download_run(monkeypatch, tmp_path, sample_adif, "--quiet")
+
+    def fake_download(session, u, p, qso, dest_dir, base, log=None, **kwargs):
+        (dest_dir / (base + ".jpg")).write_bytes(jpeg_bytes)
+        return True, "ok"
+
+    monkeypatch.setattr(eqsl_core, "download_card", fake_download)
+    assert eqsl_download.main() == 0
+    out = capsys.readouterr().out
+    assert "Done. downloaded=2" in out

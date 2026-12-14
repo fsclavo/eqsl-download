@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import math
 import multiprocessing
 import shutil
 import sys
@@ -146,9 +147,12 @@ class Logger:
 
     def _write(self, message: str) -> None:
         if self._fh is not None:
-            stamp = datetime.now().isoformat(timespec="seconds")
-            self._fh.write(f"{stamp} {message}\n")
-            self._fh.flush()
+            try:
+                stamp = datetime.now().isoformat(timespec="seconds")
+                self._fh.write(f"{stamp} {message}\n")
+                self._fh.flush()
+            except OSError:
+                pass
 
     def __call__(self, message: str = "") -> None:
         if not self.quiet:
@@ -160,9 +164,17 @@ class Logger:
         print(message)
         self._write(message)
 
+    def error(self, message: str) -> None:
+        """Print an error to stderr and mirror it to the log file."""
+        print(message, file=sys.stderr)
+        self._write(message)
+
     def close(self) -> None:
         if self._fh is not None:
-            self._fh.close()
+            try:
+                self._fh.close()
+            except OSError:
+                pass
             self._fh = None
 
 
@@ -187,7 +199,7 @@ def resolve_credentials(args: argparse.Namespace) -> tuple[str, str, str]:
         callsign = (args.callsign or "").strip()
         if not callsign:
             sys.exit("--callsign is required with --password-stdin.")
-        password = sys.stdin.readline().rstrip("\n")
+        password = sys.stdin.readline().rstrip("\r\n")
         if not password:
             sys.exit("Password is required (read from stdin).")
         return callsign, password, (args.qth or "").strip()
@@ -303,8 +315,8 @@ def parse_args() -> argparse.Namespace:
         p.error("--workers must be >= 1")
     if args.retries < 1:
         p.error("--retries must be >= 1")
-    if args.delay < 0:
-        p.error("--delay must be >= 0")
+    if not math.isfinite(args.delay) or args.delay < 0:
+        p.error("--delay must be a finite value >= 0")
 
     if args.validate_only and args.normalize_extensions:
         p.error("--validate-only and --normalize-extensions are mutually exclusive.")
@@ -441,13 +453,13 @@ def main() -> int:
         if args.from_date is None or args.to_date is None:
             print("Internal error: missing date range.", file=sys.stderr)
             return 1
-        try:
-            dest.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            print(f"Could not create destination folder {dest}: {exc}", file=sys.stderr)
-            return 1
-
         username, password, qth = resolve_credentials(args)
+        if not args.dry_run:
+            try:
+                dest.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                print(f"Could not create destination folder {dest}: {exc}", file=sys.stderr)
+                return 1
 
         session = make_session()
         options = DownloadOptions(
@@ -477,9 +489,12 @@ def main() -> int:
             progress.finish()
             log.summary("Nothing to download: no QSOs found for the selected date range.")
             return 0
-        except (requests.RequestException, EQSLError, OSError) as exc:
+        except (requests.RequestException, EQSLError, OSError, ValueError) as exc:
             progress.finish()
-            print(sanitize_error(str(exc)), file=sys.stderr)
+            message = sanitize_error(str(exc))
+            if password:
+                message = message.replace(password, "***")
+            log.error(message)
             return 1
         progress.finish()
 

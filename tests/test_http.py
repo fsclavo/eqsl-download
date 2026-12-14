@@ -321,7 +321,11 @@ def test_make_session_configures_retries():
     session = make_session()
     retries = session.get_adapter("https://example.com").max_retries
     assert retries.total == eqsl_core.RETRY_TOTAL
+    assert retries.connect == eqsl_core.RETRY_TOTAL
+    assert retries.read == eqsl_core.RETRY_TOTAL
+    assert retries.status == eqsl_core.RETRY_TOTAL
     assert retries.backoff_factor == eqsl_core.RETRY_BACKOFF_FACTOR
+    assert set(eqsl_core.RETRY_STATUS_FORCELIST) == {429, 500, 502, 503, 504}
     assert 429 in retries.status_forcelist
     assert retries.allowed_methods == frozenset({"GET"})
 
@@ -336,6 +340,8 @@ def test_fetch_inbox_adif_sends_expected_params(requests_mock):
     fetch_inbox_adif(make_session(), "user", "pass", "Home", date(2024, 1, 2), date(2024, 3, 4))
     query = {k.lower(): v for k, v in requests_mock.request_history[0].qs.items()}
     assert query["username"] == ["user"]
+    assert query["password"] == ["pass"]
+    assert "archive" not in query
     assert query["limitdatelo"] == ["01/02/2024"]
     assert query["limitdatehi"] == ["03/04/2024"]
     assert query["qthnickname"][0].lower() == "home"
@@ -349,6 +355,8 @@ def test_download_card_sends_expected_params(requests_mock, tmp_path, png_bytes)
     download_card(make_session(), "user", "pass", qso, tmp_path, "c")
 
     query = {k.lower(): v for k, v in requests_mock.request_history[0].qs.items()}
+    assert query["username"] == ["user"]
+    assert query["password"] == ["pass"]
     assert query["callsignfrom"] == ["w1aw/1"]
     assert query["qsoyear"] == ["2024"]
     assert query["qsomonth"] == ["03"]

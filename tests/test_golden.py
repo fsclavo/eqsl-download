@@ -12,7 +12,6 @@ from eqsl_core import (
     DOWNLOAD_INBOX,
     GET_EQSL,
     EQSLAuthError,
-    EQSLError,
     EQSLNoQSOError,
     QSO,
     download_card,
@@ -46,7 +45,7 @@ def test_inbox_ok_fixture(requests_mock):
 
 def test_inbox_error_fixture(requests_mock):
     requests_mock.get(DOWNLOAD_INBOX, text=_fixture("inbox_error.html"))
-    with pytest.raises(EQSLError):
+    with pytest.raises(EQSLAuthError):
         fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
 
 
@@ -73,8 +72,19 @@ def test_geteqsl_no_image_fixture_has_no_image():
     assert extract_image_url(_fixture("geteqsl_no_image.html"), "https://x/") is None
 
 
-def test_geteqsl_throttle_fixture_is_detected():
-    assert "Throttling invoked" in _fixture("geteqsl_throttle.html")
+def test_geteqsl_throttle_fixture_is_detected(requests_mock, tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(
+        "eqsl_core._sleep_with_cancel", lambda seconds, cancel: waits.append(seconds) or True
+    )
+    requests_mock.get(GET_EQSL, text=_fixture("geteqsl_throttle.html"))
+    qso = QSO("W1AW", "20240315", "1423", "20m", "FT8")
+    ok, message = download_card(
+        make_session(), "u", "p", qso, tmp_path, "card", max_attempts=1, throttle_wait=3.5
+    )
+    assert ok is False
+    assert "No image URL" in message
+    assert waits == [3.5]
 
 
 def test_download_card_from_fixture(requests_mock, tmp_path, png_bytes):

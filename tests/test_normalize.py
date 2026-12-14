@@ -70,10 +70,12 @@ def test_jpeg_extension_is_accepted(tmp_path, jpeg_bytes):
 
 
 def test_png_with_jpeg_content_is_renamed_to_jpg(tmp_path, jpeg_bytes):
-    (tmp_path / (BASE + ".png")).write_bytes(jpeg_bytes)
+    original = tmp_path / (BASE + ".png")
+    original.write_bytes(jpeg_bytes)
     stats = normalize_extensions(tmp_path)
     assert stats["renamed"] == 1
     assert (tmp_path / (BASE + ".jpg")).exists()
+    assert not original.exists()
 
 
 def test_corrupt_image_with_matching_extension_is_invalid_not_ok(tmp_path):

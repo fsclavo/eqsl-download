@@ -73,6 +73,8 @@ def test_card_write_fault_leaves_no_partial_file(monkeypatch, requests_mock, tmp
     _mock_success(requests_mock, png_bytes)
 
     def fail_write(self, data):
+        with open(self, "wb") as handle:
+            handle.write(data[:10])
         raise OSError("disk full")
 
     monkeypatch.setattr(Path, "write_bytes", fail_write)

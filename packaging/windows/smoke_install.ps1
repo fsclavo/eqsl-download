@@ -11,8 +11,9 @@ $installerPath = (Resolve-Path -LiteralPath $Installer).Path
 $installDir = Join-Path ([System.IO.Path]::GetTempPath()) ("eqsl-smoke-" + [guid]::NewGuid().ToString("N"))
 
 Write-Host "Installing $installerPath into $installDir"
+$installArgs = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$installDir`"")
 $install = Start-Process -FilePath $installerPath `
-    -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installDir") `
+    -ArgumentList $installArgs `
     -Wait -PassThru
 if ($install.ExitCode -ne 0) {
     throw "Installer exited with $($install.ExitCode)"

@@ -8,7 +8,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["eqsl_core", "eqsl_download"]
+source = ["eqsl_core", "eqsl_download", "eqsl_gui"]
 
 [tool.coverage.report]
 show_missing = true
@@ -46,4 +46,8 @@ pytest_add_cli_args_test_selection = [
     "tests/test_golden.py",
     "tests/test_properties.py",
     "tests/test_core_helpers.py",
+    "tests/test_helpers.py",
+    "tests/test_download_runner.py",
+    "tests/test_fault_injection.py",
+    "tests/test_hardening.py",
 ]
