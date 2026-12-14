@@ -189,7 +189,8 @@ old file.
   save it. Delay **11 s** between calls (~5.4/min); on *"Throttling invoked"*
   wait **20 s** and retry, using the image URL if the throttle page still
   contains one. Downloaded bytes failing validation are discarded without
-  writing a file.
+  writing a file. Only HTTP(S) links staying on `eqsl.cc` are followed; a link
+  pointing to another host is rejected as an error.
 
 ## Output filenames
 

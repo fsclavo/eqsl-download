@@ -65,6 +65,7 @@ def _run_cli(*argv):
         cwd=ROOT,
         capture_output=True,
         text=True,
+        timeout=30,
     )
 
 

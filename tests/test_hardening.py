@@ -494,3 +494,44 @@ def test_make_session_retry_flags():
 
 def test_download_options_boundary_values_accepted():
     assert DownloadOptions(retries=1, delay=0, workers=1).retries == 1
+
+
+def test_download_card_throttle_phrase_is_case_insensitive(
+    requests_mock, tmp_path, png_bytes, monkeypatch
+):
+    monkeypatch.setattr(eqsl_core, "_sleep_with_cancel", lambda seconds, cancel: True)
+    requests_mock.get(
+        GET_EQSL,
+        [
+            {"text": "<html>THROTTLING INVOKED</html>"},
+            {"text": f'<html><img src="{IMG_URL}"></html>'},
+        ],
+    )
+    requests_mock.get(IMG_URL, content=png_bytes)
+    ok, msg = download_card(make_session(), "u", "p", QSO_UNDER_TEST, tmp_path, "card")
+    assert ok is True and msg == "ok"
+
+
+def test_download_card_error_phrase_is_case_insensitive(requests_mock, tmp_path):
+    requests_mock.get(GET_EQSL, text="<html>ERROR: Invalid login details</html>")
+    ok, message = download_card(
+        make_session(), "u", "p", QSO_UNDER_TEST, tmp_path, "card", max_attempts=1
+    )
+    assert ok is False
+    assert "Invalid login details" in message
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        ("https://www.eqsl.cc/qslcard/DownloadInBox.cfm", True),
+        ("http://eqsl.cc/path", True),
+        ("https://sub.eqsl.cc/path", True),
+        ("https://evil.example/path", False),
+        ("https://www.eqsl.cc.evil.example/path", False),
+        ("ftp://www.eqsl.cc/path", False),
+        ("https://eqsl.cc@evil.example/path", False),
+    ],
+)
+def test_eqsl_url_allowlist(url, allowed):
+    assert eqsl_core._is_allowed_eqsl_url(url) is allowed

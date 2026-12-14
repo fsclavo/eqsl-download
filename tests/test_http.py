@@ -435,3 +435,34 @@ def test_geteqsl_503_does_not_retry_automatically(http_server, monkeypatch):
     response = make_session().get(url, timeout=5)
     assert response.status_code == 503
     assert state["count"] == 1
+
+
+def test_fetch_rejects_foreign_adif_link(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text='<a href="https://evil.example/card.adi">Your ADIF log file has been built</a>',
+    )
+    with pytest.raises(EQSLError, match="outside eQSL"):
+        fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
+
+
+def test_fetch_accepts_uppercase_success_phrase(requests_mock):
+    requests_mock.get(
+        DOWNLOAD_INBOX,
+        text=f'<a href="{ADIF_URL}">YOUR ADIF LOG FILE HAS BEEN BUILT</a>',
+    )
+    requests_mock.get(ADIF_URL, text=ADIF_BODY)
+    out = fetch_inbox_adif(make_session(), "u", "p", "", date(2024, 1, 1), date(2024, 12, 31))
+    assert "W1AW" in out
+
+
+def test_extract_image_url_rejects_foreign_host():
+    page = "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
+    html = '<html><img src="https://evil.example/CFFileServlet/_cf_image/abc.png"></html>'
+    assert extract_image_url(html, page) is None
+
+
+def test_extract_image_url_error_case_insensitive():
+    page = "https://www.eqsl.cc/qslcard/GeteQSL.cfm"
+    html = '<html>ERROR: no card <img src="CFFileServlet/_cf_image/abc.png"></html>'
+    assert extract_image_url(html, page) is None

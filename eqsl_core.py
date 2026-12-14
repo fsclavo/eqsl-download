@@ -24,7 +24,7 @@ from datetime import date, datetime
 from html import unescape
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from PIL import Image
@@ -209,6 +209,18 @@ def _resolve_adif_url(page_url: str, link: str) -> str:
     """Resolve eQSL's ADIF link, normalising HTML entities and backslashes."""
     link = unescape(link).strip().replace("\\", "/")
     return urljoin(page_url, link)
+
+
+def _is_allowed_eqsl_url(url: str) -> bool:
+    """Only follow HTTP(S) links that stay on eQSL.cc."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").lower()
+    return host == "eqsl.cc" or host.endswith(".eqsl.cc")
 
 
 def get_version() -> str:
@@ -1001,9 +1013,10 @@ def fetch_inbox_adif(
         progress(0, 3, "requesting list")
     r = _http_get(session, DOWNLOAD_INBOX, password=password, params=params, timeout=120)
     html = r.text
+    visible = _visible_text(html)
 
-    if "Your ADIF log file has been built" not in html:
-        text = _visible_text(html)
+    if "your adif log file has been built" not in visible.lower():
+        text = visible
         lowered = text.lower()
         # Check the benign "empty range" page first: eQSL sometimes prefixes it
         # with "Sorry", which is also a common login-error word.
@@ -1028,6 +1041,8 @@ def fetch_inbox_adif(
         raise EQSLError("Could not find ADIF download link in DownloadInBox response.")
 
     adif_url = _resolve_adif_url(r.url, m.group(1))
+    if not _is_allowed_eqsl_url(adif_url):
+        raise EQSLError("ADIF download link points outside eQSL.cc; refusing to follow it.")
     if progress:
         progress(2, 3, "downloading file")
     ar = _http_get(session, adif_url, password=password, timeout=120)
@@ -1039,13 +1054,16 @@ def fetch_inbox_adif(
 
 
 def extract_image_url(html: str, page_url: str) -> Optional[str]:
-    if "Error:" in html:
+    if re.search(r"\berror:", html, re.IGNORECASE):
         return None
     m = IMG_SRC_RE.search(html)
     if not m:
         return None
     link = unescape(m.group(1)).strip().replace("\\", "/")
-    return urljoin(page_url, link)
+    resolved = urljoin(page_url, link)
+    if not _is_allowed_eqsl_url(resolved):
+        return None
+    return resolved
 
 
 def download_card(
@@ -1086,15 +1104,15 @@ def download_card(
         r = _http_get(session, GET_EQSL, password=password, params=params, timeout=60)
         html = r.text
 
-        throttled = "Throttling invoked" in html
+        throttled = "throttling invoked" in html.lower()
         if throttled:
             _log(log, f"Throttling detected; waiting {wait}s before continuing...")
             if not _sleep_with_cancel(wait, should_cancel):
                 return False, "Cancelled"
 
-        if "Error:" in html:
-            err = re.search(r"Error:.*", html)
-            msg = err.group(0).strip() if err else "Error in GeteQSL response"
+        error_match = re.search(r"\berror:.*", html, re.IGNORECASE)
+        if error_match:
+            msg = error_match.group(0).strip()
             msg = sanitize_error(msg)
             if password:
                 msg = msg.replace(password, "***")

@@ -7,7 +7,7 @@ modules directly without installing the project.
 from __future__ import annotations
 
 import io
-import os
+import random
 import sys
 from pathlib import Path
 
@@ -23,7 +23,7 @@ def _image_bytes(fmt: str, size: tuple[int, int] = (200, 200)) -> bytes:
     """Build a *large-enough* (uncompressible) valid image of the given format."""
     from PIL import Image
 
-    pixels = os.urandom(size[0] * size[1] * 3)
+    pixels = random.Random(0).randbytes(size[0] * size[1] * 3)
     img = Image.frombytes("RGB", size, pixels)
     buffer = io.BytesIO()
     img.save(buffer, fmt)
