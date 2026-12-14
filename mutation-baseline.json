@@ -1,10 +1,10 @@
 {
   "updated": "2026-12-14",
   "source": "eqsl_core.py",
-  "total": 2092,
-  "killed": 1508,
-  "survived": 571,
+  "total": 2119,
+  "killed": 1536,
+  "survived": 569,
   "no_tests": 0,
-  "timeout": 13,
-  "score": 72.0841
+  "timeout": 14,
+  "score": 72.4870
 }
