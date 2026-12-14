@@ -49,6 +49,7 @@ USER_AGENT = "fer-eqsl-downloader/1.0 (personal use; rate-limited)"
 
 # Refuse to fully decode images above this pixel count (decompression-bomb guard).
 MAX_IMAGE_PIXELS = 25_000_000
+MAX_COLLISION_LOG_LINES = 10
 
 # ``spawn`` is the portable choice and avoids forking a process that already
 # holds threads (the GUI runs its worker in a thread). Required for frozen
@@ -665,20 +666,59 @@ def parse_adif(text: str, log: Optional[LogFn] = None) -> list[QSO]:
     return records
 
 
-def build_by_name(qsos: list[QSO], mycall: str) -> tuple[dict[str, QSO], list[str]]:
-    """Map canonical base name (no extension) -> QSO, reporting collisions.
+def _normalize_time_on(value: str) -> str:
+    """Normalize ADIF HHMM / HHMMSS times to a comparable HHMMSS key."""
+    text = value.strip()
+    if len(text) == 4 and text.isdigit():
+        return text + "00"
+    return text
 
-    Names carry only minute precision, so two QSOs sharing call, date, band,
-    mode and minute map to the same base name. The last record wins (legacy
-    behaviour) but every collision is returned so callers can warn the user
-    instead of silently dropping cards.
+
+def qso_identity(qso: QSO) -> tuple[str, str, str, str, str, str]:
+    """Normalized identity of an ADIF record for exact-duplicate detection."""
+    return (
+        qso.call.strip().upper(),
+        qso.qso_date.strip(),
+        _normalize_time_on(qso.time_on),
+        qso.band.strip().upper(),
+        qso.mode.strip().upper(),
+        qso.submode.strip().upper(),
+    )
+
+
+def dedupe_qsos(qsos: list[QSO]) -> tuple[list[QSO], int]:
+    """Drop exact duplicate ADIF records, preserving order and counting them."""
+    unique: list[QSO] = []
+    seen: set[tuple[str, str, str, str, str, str]] = set()
+    duplicates = 0
+    for qso in qsos:
+        identity = qso_identity(qso)
+        if identity in seen:
+            duplicates += 1
+            continue
+        seen.add(identity)
+        unique.append(qso)
+    return unique, duplicates
+
+
+def build_by_name(qsos: list[QSO], mycall: str) -> tuple[dict[str, QSO], list[str]]:
+    """Map canonical base name (no extension) -> QSO, reporting real collisions.
+
+    Exact duplicate ADIF rows are ignored first. Names carry minute precision,
+    so distinct QSOs sharing call, date, band, mode and minute map to the same
+    base name. The last record of a real collision group wins (legacy
+    behaviour); each affected base name is returned once so callers can warn
+    without flooding the log with repeated entries.
     """
+    unique_qsos, _duplicates = dedupe_qsos(qsos)
     by_name: dict[str, QSO] = {}
     collisions: list[str] = []
-    for qso in qsos:
+    colliding: set[str] = set()
+    for qso in unique_qsos:
         name = qso.base_name(mycall)
-        if name in by_name:
+        if name in by_name and name not in colliding:
             collisions.append(name)
+            colliding.add(name)
         by_name[name] = qso
     return by_name, collisions
 
@@ -1294,6 +1334,9 @@ def run_download(
     _log(log, "Parsing ADIF ...")
     qsos = parse_adif(adif_text, log=log)
     _log(log, f"  records parsed: {len(qsos)}")
+    qsos, duplicate_count = dedupe_qsos(qsos)
+    if duplicate_count:
+        _log(log, f"  duplicate ADIF rows ignored: {duplicate_count}")
     if not qsos:
         _log(log, "Nothing to download.")
         return result
@@ -1304,11 +1347,14 @@ def run_download(
     if collisions:
         _log(
             log,
-            f"  WARNING: {len(collisions)} filename collision(s) "
+            f"  WARNING: {len(collisions)} filename collision group(s) "
             "(same call/date/band/mode/minute); keeping one card per name",
         )
-        for name in sorted(collisions):
+        for name in sorted(collisions)[:MAX_COLLISION_LOG_LINES]:
             _log(log, f"    collision: {name}")
+        remaining = len(collisions) - MAX_COLLISION_LOG_LINES
+        if remaining > 0:
+            _log(log, f"    ... and {remaining} more collision(s)")
 
     if options.force:
         _log(log, f"Force mode: skipping local scan; re-downloading {result.total} card(s)")

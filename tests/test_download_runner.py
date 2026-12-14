@@ -364,3 +364,60 @@ def test_write_failures_reports_error(tmp_path):
 
     assert path is None
     assert error and "could not write" in error
+
+
+def test_run_download_dedupes_exact_rows_without_warning(monkeypatch, tmp_path):
+    row = "<CALL:5>W1AW <QSO_DATE:8>20240315 <TIME_ON:4>1200 <BAND:3>20m <MODE:3>FT8 <EOR>\n"
+    _patch_adif(monkeypatch, "<EOH>\n" + row + row)
+    monkeypatch.setattr(
+        eqsl_core,
+        "download_card",
+        lambda *a, **k: (True, "ok"),
+    )
+    logs = []
+    result = run_download(
+        object(),
+        "LU1ABC",
+        "pw",
+        "",
+        date(2024, 1, 1),
+        date(2024, 12, 31),
+        tmp_path,
+        _options(force=True),
+        log=logs.append,
+    )
+    assert result.total == 1
+    joined = "\n".join(logs)
+    assert "duplicate ADIF rows ignored: 1" in joined
+    assert "collision" not in joined.lower()
+
+
+def test_run_download_caps_collision_log_lines(monkeypatch, tmp_path):
+    # Build records that collide by filename but differ by sub-minute TIME_ON.
+    records = []
+    for day in range(1, 13):
+        date_s = f"202401{day:02d}"
+        for tm in ("1200", "120030"):
+            records.append(
+                f"<CALL:5>W1AW <QSO_DATE:8>{date_s} <TIME_ON:{len(tm)}>{tm} "
+                "<BAND:3>20m <MODE:3>FT8 <EOR>\n"
+            )
+    _patch_adif(monkeypatch, "<EOH>\n" + "".join(records))
+    logs = []
+    result = run_download(
+        object(),
+        "LU1ABC",
+        "pw",
+        "",
+        date(2024, 1, 1),
+        date(2024, 1, 31),
+        tmp_path,
+        _options(force=True, dry_run=True),
+        log=logs.append,
+    )
+    assert result.total == 12
+    assert result.pending == 12
+    joined = "\n".join(logs)
+    assert "12 filename collision group(s)" in joined
+    assert joined.count("    collision:") == 10
+    assert "... and 2 more collision(s)" in joined

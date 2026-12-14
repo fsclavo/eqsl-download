@@ -148,9 +148,10 @@ errors.
 After the main pass, failed downloads are retried once; anything still failing
 is written to `eqsl_failed_YYYYMMDD.txt` in the destination folder. If a run is
 cancelled, no failure list is written: the pending cards are reported instead.
-Filenames have minute precision, so two QSOs that share
+Exact duplicate ADIF rows are ignored and reported as a count. Filenames
+still have minute precision, so genuinely distinct QSOs that share
 call/date/band/mode/minute map to the same file — the tool keeps one card and
-prints a collision warning.
+prints a capped collision warning (first 10 groups plus the remaining count).
 
 When a re-download changes the real image extension (for example a legacy
 `.jpg` that now arrives as `.png`), the previous variant is renamed to
