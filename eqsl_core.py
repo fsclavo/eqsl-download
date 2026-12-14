@@ -468,19 +468,19 @@ def detect_image_kind(data: bytes) -> str:
 
 def _decode_image_fully(data: bytes, kind: str) -> bool:
     """Fully decode a JPEG/PNG with Pillow, with resource limits."""
-    expected = "JPEG" if kind == "jpeg" else "PNG"
+    expected_formats = {"JPEG", "MPO"} if kind == "jpeg" else {"PNG"}
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             with Image.open(io.BytesIO(data)) as image:
-                if image.format != expected:
+                if image.format not in expected_formats:
                     return False
                 width, height = image.size
                 if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
                     return False
                 image.verify()
             with Image.open(io.BytesIO(data)) as image:
-                if image.format != expected:
+                if image.format not in expected_formats:
                     return False
                 image.load()
         return True

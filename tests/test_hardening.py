@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import struct
 import zlib
 from datetime import date
@@ -354,3 +355,15 @@ def test_normalize_honours_cancel_and_backup_is_not_overwritten(tmp_path, png_by
     archive_other_variants(tmp_path, "card", keep)
     assert (tmp_path / "card.jpg.bak").read_bytes() == b"first"
     assert (tmp_path / "card.jpg.bak.1").read_bytes() == b"second"
+
+
+def test_full_image_validation_accepts_mpo_jpeg_variant():
+    from PIL import Image
+
+    frames = [Image.new("RGB", (64, 48), color=(i * 60, 20, 40)) for i in range(2)]
+    buf = io.BytesIO()
+    frames[0].save(buf, format="MPO", save_all=True, append_images=frames[1:])
+    data = buf.getvalue()
+    assert eqsl_core.detect_image_kind(data) == "jpeg"
+    assert eqsl_core._is_valid_jpeg_bytes(data) is True
+    assert eqsl_core._is_valid_image_bytes(data) is True
