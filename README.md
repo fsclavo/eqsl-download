@@ -274,8 +274,12 @@ Mutation testing is not a PR gate. `.github/workflows/mutation.yml` runs
 weekly and on manual dispatch against `eqsl_core.py`, using the core test
 selection configured in `pyproject.toml` (including runner, helper, fault
 injection and hardening tests); the workflow fails if the results artifact is
-missing and uploads the JSON stats as `mutation-results`. Use surviving mutants
-to add assertions, not as a hard score target.
+missing, compares the score against the versioned `mutation-baseline.json`
+(current baseline: 72.08 %, allowing a 0.5-point drop), writes a summary in the
+job output and uploads the JSON stats
+as `mutation-results`. Use surviving mutants to add assertions, not as a hard
+score target. After a deliberate improvement, update the baseline with a new
+run's `mutmut-cicd-stats.json`.
 
 Locally:
 

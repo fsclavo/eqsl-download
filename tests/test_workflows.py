@@ -156,6 +156,9 @@ def test_mutation_workflow_is_manual_and_scheduled():
     assert "export-cicd-stats" in runs
     assert "|| true" not in runs
     assert "test -s mutation-artifacts/mutmut-cicd-stats.json" in runs
+    assert "check_mutation.py" in runs
+    assert "mutation-baseline.json" in runs
+    assert "$GITHUB_STEP_SUMMARY" in runs
 
 
 def test_mutation_selection_includes_runner_tests():
@@ -259,3 +262,15 @@ def test_requirement_files_are_pinned():
             if not stripped or stripped.startswith("#") or stripped.startswith("-r "):
                 continue
             assert "==" in stripped, f"{name}: unpinned requirement {stripped}"
+
+
+def test_mutation_baseline_is_versioned_and_consistent():
+    root = WORKFLOWS.parents[1]
+    import json
+
+    baseline = json.loads((root / "mutation-baseline.json").read_text(encoding="utf-8"))
+    for field in ("total", "killed", "survived", "no_tests", "timeout", "score"):
+        assert field in baseline
+    assert baseline["total"] > 0
+    assert 0 <= baseline["score"] <= 100
+    assert abs(baseline["score"] - 100 * baseline["killed"] / baseline["total"]) < 0.01

@@ -41,6 +41,14 @@ jobs:
           test -s mutation-artifacts/mutmut-cicd-stats.json
           cat mutation-artifacts/mutmut-cicd-stats.json
 
+      - name: Validate mutation score
+        run: |
+          python packaging/check_mutation.py mutation-artifacts/mutmut-cicd-stats.json \
+            --baseline mutation-baseline.json \
+            --max-drop 0.5 \
+            --summary mutation-artifacts/summary.md
+          cat mutation-artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload mutation results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
