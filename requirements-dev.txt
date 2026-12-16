@@ -7,7 +7,7 @@ requests-mock==1.12.1
 hypothesis==6.170.27
 pillow==13.0.0
 pyyaml==6.0.4
-ruff==0.17.6
+ruff==0.17.7
 coverage==7.18.0
 iniconfig==2.3.1
 packaging==26.4
